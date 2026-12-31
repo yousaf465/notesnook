@@ -27,7 +27,7 @@ import {
   pick as pickFile
 } from "@react-native-documents/picker";
 import { basename, dirname } from "pathe";
-import { Alert, NativeModules, Platform } from "react-native";
+import { NativeModules, Platform } from "react-native";
 import RNFetchBlob from "react-native-blob-util";
 import { Image, openCamera, openPicker } from "react-native-image-crop-picker";
 import { DatabaseLogger, db } from "../../../common/database";
@@ -274,20 +274,6 @@ const pick = async (options: PickerOptions) => {
 
   if (Platform.OS === "android" && options.type === "clipboard") {
     await pasteImage(options);
-    return;
-  }
-  if (Platform.OS === "android" && options.type.startsWith("image") && !options.reupload && !options.hash) {
-    Alert.alert("Insert image", undefined, [
-      { text: "Cancel", style: "cancel" },
-      {
-        text: "Gallery",
-        onPress: () => {
-          useUserStore.getState().setDisableAppLockRequests(true);
-          void gallery(options);
-        }
-      },
-      { text: "Paste image", onPress: () => void pasteImage(options) }
-    ], { cancelable: true });
     return;
   }
 
