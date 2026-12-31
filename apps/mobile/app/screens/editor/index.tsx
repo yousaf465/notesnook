@@ -170,36 +170,69 @@ const Editor = React.memo(
               })};
               globalThis.loadApp();
               if (!globalThis.readonly && ${Platform.OS === "android" && !!withController}) {
-                let timer;
-                const cancel = () => clearTimeout(timer);
-                document.addEventListener("touchstart", (event) => {
-                  cancel();
-                  window.ReactNativeWebView.postMessage("nn-hide-paste");
-                  const body = event.target.closest('.ProseMirror[contenteditable="true"]');
-                  if (!body || event.touches.length !== 1 ||
-                      event.target.closest('a, button, input, textarea, [contenteditable="false"]')) return;
-                  const { clientX, clientY } = event.touches[0];
-                  timer = setTimeout(() => {
-                    if (!body.isConnected || !body.isContentEditable) return;
-                    window.nnPastePoint = { body, clientX, clientY };
-                    window.ReactNativeWebView.postMessage("nn-show-paste");
-                  }, 460);
+                let timer, start, point;
+                const send = name => window.ReactNativeWebView.postMessage(name);
+                const stop = () => { clearTimeout(timer); start = null; };
+                const hide = () => {
+                  stop();
+                  if (point) send("nn-hide-paste");
+                  point = null;
+                };
+                const locate = (target, x, y) => {
+                  if (!target || !target.closest || target.closest("a,button,input,textarea,[contenteditable=false]")) return;
+                  const scroller = target.closest("#editor-container-scroller");
+                  const host = scroller && scroller.querySelector(".theme-scope-editor");
+                  const body = target.closest(".ProseMirror") ||
+                    (host && host.querySelector(".ProseMirror, [contenteditable=true]"));
+                  if (!body || !body.isContentEditable || !body.getClientRects().length) return;
+                  const blank = !body.contains(target);
+                  if (blank && (!host || !(host.contains(target) ||
+                    (host.nextElementSibling && host.nextElementSibling.contains(target)) ||
+                    (target === scroller && y >= host.getBoundingClientRect().top)))) return;
+                  return { body, x, y, blank };
+                };
+                const show = p => {
+                  stop();
+                  if (!p || !p.body.isConnected || !p.body.isContentEditable) return;
+                  point = p;
+                  send("nn-show-paste");
+                };
+                document.addEventListener("touchstart", e => {
+                  hide();
+                  if (e.touches.length !== 1) return;
+                  const t = e.touches[0];
+                  start = locate(e.target, t.clientX, t.clientY);
+                  if (start) timer = setTimeout(() => show(start), 380);
                 }, true);
-                for (const name of ["touchend", "touchcancel", "touchmove"]) {
-                  document.addEventListener(name, cancel, true);
-                }
-                document.addEventListener("scroll", cancel, true);
+                document.addEventListener("touchmove", e => {
+                  const p = start || point;
+                  if (!p) return;
+                  const t = e.touches[0];
+                  if (e.touches.length !== 1 || Math.hypot(t.clientX-p.x,t.clientY-p.y) > 14) hide();
+                }, true);
+                document.addEventListener("touchend", stop, true);
+                document.addEventListener("touchcancel", stop, true);
+                document.addEventListener("scroll", stop, true);
+                document.addEventListener("contextmenu", e => {
+                  if (!point) show(locate(e.target, e.clientX, e.clientY));
+                }, true);
                 window.nnPlacePasteCursor = () => {
-                  const point = window.nnPastePoint;
-                  if (!point || !point.body.isConnected || !point.body.isContentEditable) return;
-                  const range = document.caretRangeFromPoint(point.clientX, point.clientY);
-                  if (!range || !point.body.contains(range.startContainer)) return;
-                  point.body.focus({preventScroll:true});
+                  const p = point;
+                  point = null;
+                  if (!p || !p.body.isConnected || !p.body.isContentEditable) return;
+                  const body = p.body;
+                  let range = !p.blank && document.caretRangeFromPoint &&
+                    document.caretRangeFromPoint(p.x, p.y);
+                  if (!range || !body.contains(range.startContainer)) {
+                    range = document.createRange();
+                    range.selectNodeContents(body.lastElementChild || body);
+                    range.collapse(false);
+                  }
+                  body.focus({preventScroll:true});
                   const selection = window.getSelection();
                   selection.removeAllRanges();
                   selection.addRange(range);
-                  window.nnPastePoint = null;
-                  window.ReactNativeWebView.postMessage("nn-paste-ready");
+                  setTimeout(() => send("nn-paste-ready"), 40);
                 };
               }
               true;
@@ -267,7 +300,7 @@ const Editor = React.memo(
               accessibilityRole="button"
               accessibilityLabel="Paste image from clipboard"
               style={{
-                position: "absolute", right: 16, bottom: 68, zIndex: 50,
+                position: "absolute", right: 16, top: 94, zIndex: 50,
                 elevation: 6, backgroundColor: "#116344", borderRadius: 24,
                 paddingHorizontal: 20, paddingVertical: 14
               }}
