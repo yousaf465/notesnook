@@ -27,7 +27,7 @@ import {
   pick as pickFile
 } from "@react-native-documents/picker";
 import { basename, dirname } from "pathe";
-import { Platform } from "react-native";
+import { Alert, NativeModules, Platform } from "react-native";
 import RNFetchBlob from "react-native-blob-util";
 import { Image, openCamera, openPicker } from "react-native-image-crop-picker";
 import { DatabaseLogger, db } from "../../../common/database";
@@ -49,7 +49,7 @@ import { editorController, editorState } from "./utils";
 type PickerOptions = {
   noteId?: string;
   tabId?: string;
-  type: "image" | "camera" | "file";
+  type: "image" | "camera" | "file" | "clipboard";
   reupload: boolean;
   hash?: string;
   context?: string;
@@ -232,6 +232,29 @@ const gallery = async (options: PickerOptions) => {
   }
 };
 
+const pasteImage = async (options: PickerOptions) => {
+  let image: Image | null = null;
+  try {
+    image = await NativeModules.NNativeModule.copyClipboardImage();
+    if (!image) {
+      ToastManager.show({
+        heading: "No image on the clipboard",
+        message: "Copy an image, then try again. Links and text cannot be pasted here.",
+        type: "error",
+        context: "global"
+      });
+      return;
+    }
+    await db.attachments.generateKey();
+    const data = await RNFetchBlob.fs.readFile(image.path, "base64");
+    await handleImageResponse([{ ...image, data }], options);
+  } catch (error) {
+    onImagePickerError(error);
+  } finally {
+    if (image) await RNFetchBlob.fs.unlink(image.path).catch(() => {});
+  }
+};
+
 const pick = async (options: PickerOptions) => {
   const user = await db.user.getUser();
   if (!user) {
@@ -246,6 +269,25 @@ const pick = async (options: PickerOptions) => {
   }
   if (user && !user?.isEmailConfirmed) {
     PremiumService.showVerifyEmailDialog();
+    return;
+  }
+
+  if (Platform.OS === "android" && options.type === "clipboard") {
+    await pasteImage(options);
+    return;
+  }
+  if (Platform.OS === "android" && options.type.startsWith("image") && !options.reupload && !options.hash) {
+    Alert.alert("Insert image", undefined, [
+      { text: "Cancel", style: "cancel" },
+      {
+        text: "Gallery",
+        onPress: () => {
+          useUserStore.getState().setDisableAppLockRequests(true);
+          void gallery(options);
+        }
+      },
+      { text: "Paste image", onPress: () => void pasteImage(options) }
+    ], { cancelable: true });
     return;
   }
 

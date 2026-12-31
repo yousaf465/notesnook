@@ -1,6 +1,13 @@
 package com.streetwriters.notesnook;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import java.io.File;
+import java.io.InputStream;
+import java.io.FileOutputStream;
 import android.appwidget.AppWidgetManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -52,6 +59,69 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
         return "NNativeModule";
     }
 
+
+    // Read only on an explicit paste. Never expose the source URI to cleanup code.
+    @ReactMethod
+    public void copyClipboardImage(Promise promise) {
+        File temp = null;
+        try {
+            ClipboardManager manager = mContext.getSystemService(ClipboardManager.class);
+            ClipData clip = manager == null ? null : manager.getPrimaryClip();
+            Uri source = null;
+            for (int i = 0; clip != null && i < clip.getItemCount(); i++) {
+                Uri uri = clip.getItemAt(i).getUri();
+                if (uri == null || !"content".equals(uri.getScheme())) continue;
+                String mime = mContext.getContentResolver().getType(uri);
+                if (mime != null && mime.startsWith("image/")) {
+                    source = uri;
+                    break;
+                }
+            }
+            if (source == null) {
+                promise.resolve(null);
+                return;
+            }
+
+            temp = File.createTempFile("clipboard-", ".img", mContext.getCacheDir());
+            try (InputStream in = mContext.getContentResolver().openInputStream(source);
+                 FileOutputStream out = new FileOutputStream(temp)) {
+                if (in == null) throw new java.io.IOException();
+                byte[] buffer = new byte[32768];
+                int total = 0;
+                for (int n; (n = in.read(buffer)) != -1;) {
+                    total += n;
+                    if (total > 16 * 1024 * 1024) {
+                        promise.reject("SIZE", "Clipboard image exceeds 16 MB.");
+                        return;
+                    }
+                    out.write(buffer, 0, n);
+                }
+            }
+
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(temp.getAbsolutePath(), bounds);
+            String mime = bounds.outMimeType;
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || mime == null ||
+                    !mime.matches("image/(png|jpeg|webp|gif)")) {
+                promise.reject("FORMAT", "Copy a PNG, JPEG, WebP or GIF image.");
+                return;
+            }
+            WritableMap result = Arguments.createMap();
+            result.putString("path", temp.getAbsolutePath());
+            result.putString("mime", mime);
+            result.putString("filename", "clipboard-" + System.currentTimeMillis() + "." + mime.substring(6));
+            result.putInt("width", bounds.outWidth);
+            result.putInt("height", bounds.outHeight);
+            result.putDouble("size", temp.length());
+            promise.resolve(result);
+            temp = null;
+        } catch (Exception e) {
+            promise.reject("CLIPBOARD", "Cannot read this image. Copy it again or use Gallery.");
+        } finally {
+            if (temp != null) temp.delete();
+        }
+    }
 
     @ReactMethod
     public void setBackgroundColor(final String color) {
