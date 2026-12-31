@@ -232,6 +232,10 @@ const gallery = async (options: PickerOptions) => {
   }
 };
 
+// Blob reads use a filesystem path. Android previews and Sodium need a URI.
+const imageUri = (path: string) =>
+  Platform.OS === "android" && path.startsWith("/") ? "file://" + path : path;
+
 const pasteImage = async (options: PickerOptions) => {
   let image: Image | null = null;
   try {
@@ -259,7 +263,7 @@ const pasteImage = async (options: PickerOptions) => {
     }
     await db.attachments.generateKey();
     const data = await RNFetchBlob.fs.readFile(image.path, "base64");
-    await handleImageResponse([{ ...image, data }], options);
+    await handleImageResponse([{ ...image, path: imageUri(image.path), data }], options);
   } catch (error) {
     onImagePickerError(error);
   } finally {
@@ -346,7 +350,7 @@ const handleImageResponse = async (
     }
 
     const b64 = `data:${image.mime};base64, ` + image.data;
-    const uri = decodeURI(image.path);
+    const uri = decodeURI(imageUri(image.path));
     const hash = await Sodium.hashFile({
       uri: uri,
       type: "url"
