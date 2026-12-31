@@ -235,13 +235,25 @@ const gallery = async (options: PickerOptions) => {
 const pasteImage = async (options: PickerOptions) => {
   let image: Image | null = null;
   try {
-    image = await NativeModules.NNativeModule.copyClipboardImage();
-    if (!image) {
+    try {
+      image = await NativeModules.NNativeModule.copyClipboardImage();
+      if (!image) throw new Error("Android did not provide an image.");
+    } catch (error) {
       ToastManager.show({
-        heading: "No image on the clipboard",
-        message: "Copy an image, then try again. Links and text cannot be pasted here.",
-        type: "error",
-        context: "global"
+        heading: "Couldn’t paste this image",
+        message: (error as Error).message,
+        type: "info",
+        context: "global",
+        duration: 8000,
+        actionText: "Gallery",
+        func: () => {
+          ToastManager.hide();
+          const tabs = useTabStore.getState();
+          if (!options.tabId || options.tabId !== tabs.currentTab ||
+              tabs.getNoteIdForTab(options.tabId) !== options.noteId ||
+              tabs.getTab(options.tabId)?.session?.locked) return;
+          void pick({ ...options, type: "image" });
+        }
       });
       return;
     }

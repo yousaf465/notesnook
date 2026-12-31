@@ -61,66 +61,131 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
 
 
     // Read only on an explicit paste. Never expose the source URI to cleanup code.
+    // Only use shared content and inline image bytes. Never follow web or file links.
+    private static void addImageSource(java.util.LinkedHashSet<String> sources, String value) {
+        if (value == null || sources.size() >= 12) return;
+        if (value.startsWith("content://") || value.startsWith("data:image/")) sources.add(value);
+    }
+
+    private static void collectImageSources(ClipData clip, java.util.LinkedHashSet<String> sources, int depth) {
+        if (clip == null || depth > 1) return;
+        for (int i = 0; i < Math.min(clip.getItemCount(), 16); i++) {
+            ClipData.Item item = clip.getItemAt(i);
+            if (item.getUri() != null) addImageSource(sources, item.getUri().toString());
+            Intent intent = item.getIntent();
+            if (intent != null) {
+                addImageSource(sources, intent.getDataString());
+                try {
+                    Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                    if (stream instanceof Uri) addImageSource(sources, stream.toString());
+                    collectImageSources(intent.getClipData(), sources, depth + 1);
+                } catch (RuntimeException ignored) { }
+            }
+            CharSequence text = item.getText();
+            if (text != null) addImageSource(sources, text.toString().trim());
+            String html = item.getHtmlText();
+            if (html != null) {
+                java.util.regex.Matcher tag = java.util.regex.Pattern.compile(
+                    "(?i)<img\\b[^>]*?\\s+src\\s*=\\s*['\"]([^'\"]+)['\"]").matcher(html);
+                if (tag.find()) addImageSource(sources, tag.group(1).replace("&amp;", "&"));
+            }
+        }
+    }
+
+    private InputStream openImageSource(String source) throws java.io.IOException {
+        if (source.startsWith("data:image/")) {
+            int comma = source.indexOf(',');
+            if (comma < 0 || comma > 80 || !source.substring(0, comma).endsWith(";base64") ||
+                    source.length() > 23 * 1024 * 1024) return null;
+            return new java.io.ByteArrayInputStream(android.util.Base64.decode(
+                    source.substring(comma + 1), android.util.Base64.DEFAULT));
+        }
+        Uri uri = Uri.parse(source);
+        if (!"content".equals(uri.getScheme()) || uri.getAuthority() == null) return null;
+        android.content.ContentResolver resolver = mContext.getContentResolver();
+        try {
+            InputStream stream = resolver.openInputStream(uri);
+            if (stream != null) return stream;
+        } catch (java.io.FileNotFoundException ignored) { }
+        android.content.res.AssetFileDescriptor fd =
+                resolver.openTypedAssetFileDescriptor(uri, "image/*", null);
+        if (fd == null) return null;
+        try {
+            return fd.createInputStream();
+        } catch (java.io.IOException e) {
+            fd.close();
+            throw e;
+        }
+    }
+
     @ReactMethod
     public void copyClipboardImage(Promise promise) {
-        File temp = null;
+        java.util.LinkedHashSet<String> sources = new java.util.LinkedHashSet<>();
         try {
             ClipboardManager manager = mContext.getSystemService(ClipboardManager.class);
             ClipData clip = manager == null ? null : manager.getPrimaryClip();
-            Uri source = null;
-            for (int i = 0; clip != null && i < clip.getItemCount(); i++) {
-                Uri uri = clip.getItemAt(i).getUri();
-                if (uri == null || !"content".equals(uri.getScheme())) continue;
-                String mime = mContext.getContentResolver().getType(uri);
-                if (mime != null && mime.startsWith("image/")) {
-                    source = uri;
-                    break;
-                }
-            }
-            if (source == null) {
-                promise.resolve(null);
+            if (clip == null || clip.getItemCount() == 0) {
+                promise.reject("CLIP_EMPTY", "Android did not share a clipboard item.");
                 return;
             }
-
-            temp = File.createTempFile("clipboard-", ".img", mContext.getCacheDir());
-            try (InputStream in = mContext.getContentResolver().openInputStream(source);
-                 FileOutputStream out = new FileOutputStream(temp)) {
-                if (in == null) throw new java.io.IOException();
-                byte[] buffer = new byte[32768];
-                int total = 0;
-                for (int n; (n = in.read(buffer)) != -1;) {
-                    total += n;
-                    if (total > 16 * 1024 * 1024) {
-                        promise.reject("SIZE", "Clipboard image exceeds 16 MB.");
-                        return;
-                    }
-                    out.write(buffer, 0, n);
-                }
-            }
-
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(temp.getAbsolutePath(), bounds);
-            String mime = bounds.outMimeType;
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || mime == null ||
-                    !mime.matches("image/(png|jpeg|webp|gif)")) {
-                promise.reject("FORMAT", "Copy a PNG, JPEG, WebP or GIF image.");
-                return;
-            }
-            WritableMap result = Arguments.createMap();
-            result.putString("path", temp.getAbsolutePath());
-            result.putString("mime", mime);
-            result.putString("filename", "clipboard-" + System.currentTimeMillis() + "." + mime.substring(6));
-            result.putInt("width", bounds.outWidth);
-            result.putInt("height", bounds.outHeight);
-            result.putDouble("size", temp.length());
-            promise.resolve(result);
-            temp = null;
-        } catch (Exception e) {
-            promise.reject("CLIPBOARD", "Cannot read this image. Copy it again or use Gallery.");
-        } finally {
-            if (temp != null) temp.delete();
+            collectImageSources(clip, sources, 0);
+        } catch (RuntimeException e) {
+            promise.reject("CLIP_ACCESS", "Android could not share the clipboard.");
+            return;
         }
+        if (sources.isEmpty()) {
+            promise.reject("CLIP_UNAVAILABLE", "The clipboard has no accessible image. Smart Select may have saved it to Gallery.");
+            return;
+        }
+        boolean tooLarge = false;
+        boolean unsupported = false;
+        for (String source : sources) {
+            File temp = null;
+            try {
+                temp = File.createTempFile("clipboard-", ".img", mContext.getCacheDir());
+                try (InputStream in = openImageSource(source);
+                     FileOutputStream out = new FileOutputStream(temp)) {
+                    if (in == null) continue;
+                    byte[] buffer = new byte[32768];
+                    int total = 0;
+                    for (int n; (n = in.read(buffer)) != -1;) {
+                        total += n;
+                        if (total > 16 * 1024 * 1024) break;
+                        out.write(buffer, 0, n);
+                    }
+                    if (total > 16 * 1024 * 1024) {
+                        tooLarge = true;
+                        continue;
+                    }
+                }
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(temp.getAbsolutePath(), bounds);
+                String mime = bounds.outMimeType;
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || mime == null ||
+                        !mime.matches("image/(png|jpeg|webp|gif)")) {
+                    unsupported = true;
+                    continue;
+                }
+                WritableMap result = Arguments.createMap();
+                result.putString("path", temp.getAbsolutePath());
+                result.putString("mime", mime);
+                result.putString("filename", "clipboard-" + System.currentTimeMillis() + "." + mime.substring(6));
+                result.putInt("width", bounds.outWidth);
+                result.putInt("height", bounds.outHeight);
+                result.putDouble("size", temp.length());
+                promise.resolve(result);
+                temp = null;
+                return;
+            } catch (Exception ignored) {
+                // A provider may deny one representation but grant another.
+            } finally {
+                if (temp != null) temp.delete();
+            }
+        }
+        if (tooLarge) promise.reject("CLIP_SIZE", "Clipboard image exceeds 16 MB.");
+        else if (unsupported) promise.reject("CLIP_FORMAT", "Use a PNG, JPEG, WebP or GIF image.");
+        else promise.reject("CLIP_ACCESS", "Android did not grant access to the copied image.");
     }
 
     @ReactMethod
