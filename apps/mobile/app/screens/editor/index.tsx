@@ -303,12 +303,25 @@ const Editor = React.memo(
                 if (!tab || tabs.getTab(tab)?.session?.locked ||
                     !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
                 const noteId = tabs.getNoteIdForTab(tab);
-                void NativeModules.NNativeModule.showNoteMenu(x, y).then((image: boolean) => {
+                void NativeModules.NNativeModule.showNoteMenu(x, y).then((action: "image" | "history" | false) => {
                   const current = useTabStore.getState();
-                  if (!image || current.currentTab !== tab ||
+                  if (!action || current.currentTab !== tab ||
                       current.getNoteIdForTab(tab) !== noteId || current.getTab(tab)?.session?.locked) return;
                   void require("./tiptap/picker").default.pick({
-                    type: "clipboard", tabId: tab, noteId, reupload: false
+                    type: "clipboard", tabId: tab, noteId, reupload: false,
+                    chooseClip: action === "history" ? (text: string) => {
+                      const value = JSON.stringify(text);
+                      editor.ref.current?.injectJavaScript(`
+                        const node = window.getSelection()?.anchorNode;
+                        const target = node?.nodeType === 1 ? node : node?.parentElement;
+                        const body = target?.closest(".s9-native-paste .ProseMirror");
+                        if (body?.isContentEditable) {
+                          body.focus({preventScroll:true});
+                          document.execCommand("insertText", false, ${value});
+                        }
+                        true;
+                      `);
+                    } : undefined
                   });
                 });
                 return;

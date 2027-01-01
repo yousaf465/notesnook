@@ -92,8 +92,9 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 boolean handled;
 
                 @Override public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-                    menu.add(Menu.NONE, 1, 0, "Clipboard").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-                    menu.add(Menu.NONE, android.R.id.selectAll, 1, android.R.string.selectAll)
+                    menu.add(Menu.NONE, android.R.id.paste, 0, android.R.string.paste).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+                    menu.add(Menu.NONE, 1, 1, "Clipboard").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+                    menu.add(Menu.NONE, android.R.id.selectAll, 2, android.R.string.selectAll)
                         .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
                     return true;
                 }
@@ -119,6 +120,10 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                     }
                     handled = true;
                     mode.finish();
+                    if (item.getItemId() == 1) {
+                        result.resolve("history");
+                        return true;
+                    }
                     boolean select = item.getItemId() == android.R.id.selectAll;
                     if (!select) {
                         try {
@@ -127,7 +132,7 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                             java.util.LinkedHashSet<String> images = new java.util.LinkedHashSet<>();
                             collectImageSources(clip, images, 0);
                             if (!images.isEmpty()) {
-                                result.resolve(true);
+                                result.resolve("image");
                                 return true;
                             }
                         } catch (RuntimeException ignored) {
@@ -151,6 +156,128 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 }
             }, ActionMode.TYPE_FLOATING);
             if (noteMenu == null) result.resolve(false);
+        });
+    }
+
+    // Use the keyboard's rich-content connection without reading the primary clip.
+    @ReactMethod
+    public void chooseKeyboardClip(Promise result) {
+        mContext.runOnUiQueueThread(() -> {
+            Activity activity = getCurrentActivity();
+            View editor = activity == null ? null : activity.getCurrentFocus();
+            if (!(editor instanceof WebView) || Build.VERSION.SDK_INT < 25) {
+                result.resolve(null);
+                return;
+            }
+            android.view.ViewGroup root = activity.findViewById(android.R.id.content);
+            android.widget.LinearLayout bar = new android.widget.LinearLayout(activity);
+            bar.setBackgroundColor(0xff242424);
+            java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+            Runnable close = () -> {
+                boolean restore = bar.hasFocus();
+                if (bar.getParent() == root) root.removeView(bar);
+                if (restore && editor.isAttachedToWindow()) editor.requestFocus();
+                if (done.compareAndSet(false, true)) result.resolve(null);
+            };
+            android.widget.EditText field = new android.widget.EditText(activity) {
+                @Override public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+                    if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
+                        close.run();
+                        return true;
+                    }
+                    return super.onKeyPreIme(keyCode, event);
+                }
+
+                @Override public android.view.inputmethod.InputConnection onCreateInputConnection(
+                        android.view.inputmethod.EditorInfo info) {
+                    android.view.inputmethod.InputConnection base = super.onCreateInputConnection(info);
+                    if (base == null) return null;
+                    info.contentMimeTypes = new String[]{"image/*"};
+                    return new android.view.inputmethod.InputConnectionWrapper(base, false) {
+                        @Override public boolean commitContent(
+                                android.view.inputmethod.InputContentInfo item, int flags, Bundle opts) {
+                            if (item == null || !"content".equals(item.getContentUri().getScheme())
+                                    || !done.compareAndSet(false, true)) return false;
+                            boolean grant = (flags & android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0;
+                            try {
+                                if (grant) item.requestPermission();
+                                java.util.LinkedHashSet<String> sources = new java.util.LinkedHashSet<>();
+                                addImageSource(sources, item.getContentUri().toString());
+                                mContext.runOnNativeModulesQueueThread(() -> {
+                                    try {
+                                        copyImageSources(sources, result);
+                                    } finally {
+                                        if (grant) item.releasePermission();
+                                    }
+                                });
+                            } catch (RuntimeException error) {
+                                result.reject("CLIP_ACCESS", "The keyboard could not share this image.");
+                            }
+                            close.run();
+                            return true;
+                        }
+                    };
+                }
+            };
+            field.setHint("Choose from keyboard Clipboard");
+            field.setHintTextColor(0xffcccccc);
+            field.setTextColor(0xffffffff);
+            field.setTextSize(14);
+            field.setSingleLine(true);
+            field.setSaveEnabled(false);
+            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            field.setFilters(new android.text.InputFilter[]{(src, start, end, dest, dstart, dend) -> {
+                if (end > start && done.compareAndSet(false, true)) {
+                    WritableMap value = Arguments.createMap();
+                    value.putString("selectedText", src.subSequence(start, end).toString());
+                    field.post(() -> {
+                        close.run();
+                        result.resolve(value);
+                    });
+                }
+                return "";
+            }});
+            // Some Samsung versions add a system Clipboard item to native text fields.
+            // Only invoke that exact action. Never choose Paste as a fallback.
+            field.setCustomInsertionActionModeCallback(new ActionMode.Callback() {
+                @Override public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+                    for (int i = 0; i < menu.size(); i++) {
+                        MenuItem item = menu.getItem(i);
+                        if (item.isEnabled() && item.isVisible() && item.getIntent() == null &&
+                                item.getItemId() != android.R.id.paste && item.getItemId() != android.R.id.pasteAsPlainText &&
+                                "Clipboard".equalsIgnoreCase(String.valueOf(item.getTitle()).trim())) {
+                            field.post(() -> {
+                                if (field.hasFocus() && !done.get()) field.onTextContextMenuItem(item.getItemId());
+                            });
+                            break;
+                        }
+                    }
+                    return false;
+                }
+                @Override public boolean onPrepareActionMode(ActionMode mode, Menu menu) { return false; }
+                @Override public boolean onActionItemClicked(ActionMode mode, MenuItem item) { return false; }
+                @Override public void onDestroyActionMode(ActionMode mode) {}
+            });
+            android.widget.Button cancel = new android.widget.Button(activity);
+            cancel.setText("×");
+            cancel.setContentDescription("Close clipboard");
+            cancel.setOnClickListener(v -> close.run());
+            bar.addView(field, new android.widget.LinearLayout.LayoutParams(0, -2, 1f));
+            bar.addView(cancel);
+            root.addView(bar, new android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM));
+            field.setOnFocusChangeListener((v, focused) -> {
+                if (!focused && !done.get()) bar.post(close);
+            });
+            if (!field.requestFocus()) {
+                close.run();
+                return;
+            }
+            field.post(() -> {
+                if (!field.hasFocus()) return;
+                activity.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                        .showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                if ("samsung".equalsIgnoreCase(Build.MANUFACTURER)) field.performLongClick();
+            });
         });
     }
 
