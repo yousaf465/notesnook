@@ -207,7 +207,7 @@ const Editor = React.memo(
                   if (e.touches.length !== 1) return;
                   const t = e.touches[0];
                   start = locate(e.target, t.clientX, t.clientY);
-                  if (start) timer = setTimeout(() => show(start), 380);
+                  if (start) timer = setTimeout(() => show(start), 500);
                 }, true);
                 document.addEventListener("touchmove", e => {
                   const p = start || point;
@@ -237,8 +237,9 @@ const Editor = React.memo(
                 document.addEventListener("beforeinput", hide, true);
                 window.addEventListener("blur", hide);
                 document.addEventListener("contextmenu", e => {
-                  if (!point) show(locate(e.target, e.clientX, e.clientY));
-                  if (point) e.preventDefault();
+                  // Android may request a context menu before our hold timer expires.
+                  if (!start && !point) show(locate(e.target, e.clientX, e.clientY));
+                  if (start || point) e.preventDefault();
                 }, true);
                 window.nnPlacePasteCursor = () => {
                   const p = point;
