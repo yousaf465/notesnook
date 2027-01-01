@@ -26,7 +26,7 @@ import { DesktopOnly } from "../../components/responsive/index.js";
 import { Icon } from "@notesnook/ui";
 import { Icons } from "../../toolbar/icons.js";
 import { ToolbarGroup } from "../../toolbar/components/toolbar-group.js";
-import { useToolbarStore } from "../../toolbar/stores/toolbar-store.js";
+import { useIsMobile, useToolbarStore } from "../../toolbar/stores/toolbar-store.js";
 import { Resizer } from "../../components/resizer/index.js";
 import {
   corsify,
@@ -71,6 +71,15 @@ export function ImageComponent(
 
   const downloadOptions = useToolbarStore((store) => store.downloadOptions);
   const isReadonly = !editor.isEditable;
+  const mobile = useIsMobile();
+
+  // Resolve the live position, since two images can share a hash or URL.
+  const imagePosition = () => {
+    if (!editor.isEditable || editor.isDestroyed) return;
+    const pos = props.getPos();
+    if (typeof pos !== "number" || pos < 0 || pos >= editor.state.doc.content.size) return;
+    if (editor.state.doc.nodeAt(pos) === node) return pos;
+  };
   const isSVG = !!mime && mime.includes("/svg");
 
   useEffect(() => {
@@ -104,6 +113,11 @@ export function ImageComponent(
     <>
       <Box
         className="image-container"
+        onClick={(event) => {
+          if (!mobile || selected || (event.target as HTMLElement).closest("button")) return;
+          const pos = imagePosition();
+          if (pos !== undefined) editor.commands.setNodeSelection(pos);
+        }}
         sx={{
           ...getAlignmentStyles(node.attrs),
           position: "relative",
@@ -127,6 +141,48 @@ export function ImageComponent(
             editor.commands.setImageSize({ width, height });
           }}
         >
+          {mobile && selected && !isReadonly && !resizing && (
+            <button
+              type="button"
+              title="Delete image from note"
+              aria-label="Delete image from note"
+              contentEditable={false}
+              draggable={false}
+              style={{
+                position: "absolute",
+                top: 6,
+                right: 6,
+                zIndex: 1000,
+                display: "grid",
+                placeItems: "center",
+                width: 44,
+                height: 44,
+                padding: 0,
+                border: "1px solid rgba(255,255,255,.65)",
+                borderRadius: "50%",
+                color: "#fff",
+                background: "#b42330",
+                boxShadow: "0 1px 5px rgba(0,0,0,.3)",
+                touchAction: "manipulation"
+              }}
+              onMouseDown={(event) => event.preventDefault()}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                const pos = imagePosition();
+                if (pos === undefined) return;
+                editor.view.dispatch(
+                  editor.state.tr.delete(pos, pos + node.nodeSize).scrollIntoView()
+                );
+              }}
+            >
+              <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"
+                style={{ pointerEvents: "none" }}>
+                <path d={Icons.delete} fill="currentColor" />
+              </svg>
+            </button>
+          )}
           <DesktopOnly>
             {selected && (
               <Flex

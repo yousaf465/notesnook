@@ -75,9 +75,14 @@ jobs:
           export KS_PASS="${SIGNING%%:*}"
           printf %s "${SIGNING#*:}" | base64 -d > "$key"
           unset SIGNING
+          expected=fa1b18fc0d8af8fab190be7e40720fa1007eb9743d0ebcdfe3566a7d7da537a8
+          actual=$(keytool -exportcert -keystore "$key" -storetype PKCS12 -storepass:env KS_PASS -alias notesnook-s9 | sha256sum | cut -d' ' -f1)
+          [[ "$actual" == "$expected" ]] || { echo "::error::Signing certificate does not match Build 7"; exit 1; }
           "$BT/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-pass env:KS_PASS --ks-key-alias notesnook-s9 --v4-signing-enabled false --out Notesnook-S9-Stable.apk S9-unsigned.apk
           unset KS_PASS
-          "$BT/apksigner" verify --print-certs Notesnook-S9-Stable.apk | grep -Fx 'Signer #1 certificate SHA-256 digest: fa1b18fc0d8af8fab190be7e40720fa1007eb9743d0ebcdfe3566a7d7da537a8'
+          "$BT/apksigner" verify Notesnook-S9-Stable.apk
+          "$BT/apksigner" verify --min-sdk-version 29 --max-sdk-version 29 --print-certs Notesnook-S9-Stable.apk > "$RUNNER_TEMP/s9-certs"
+          grep -Fi "$expected" "$RUNNER_TEMP/s9-certs" || { echo "::error::Unexpected APK signer"; exit 1; }
           sha256sum Notesnook-S9-Stable.apk
           echo "signed=true" >> "$GITHUB_OUTPUT"
         id: sign
