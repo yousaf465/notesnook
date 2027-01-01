@@ -28,7 +28,7 @@ import React, {
   useRef,
   useState
 } from "react";
-import { Platform, ViewStyle } from "react-native";
+import { NativeModules, Platform, Pressable, Text, ViewStyle } from "react-native";
 import WebView from "react-native-webview";
 import { ShouldStartLoadRequest } from "react-native-webview/lib/WebViewTypes";
 import { notesnook } from "../../../e2e/test.ids";
@@ -110,6 +110,13 @@ const Editor = React.memo(
         noToolbar,
         noHeader
       });
+      const [pasteTab, setPasteTab] = useState<string>();
+      const pendingPaste = useRef<{ tab: string; until: number } | null>(null);
+      useEffect(() => {
+        if (!pasteTab) return;
+        const timeout = setTimeout(() => setPasteTab(undefined), 8000);
+        return () => clearTimeout(timeout);
+      }, [pasteTab]);
       const [renderKey, setRenderKey] = useState(
         randId("editor-id") + editorId
       );
@@ -162,6 +169,97 @@ const Editor = React.memo(
                 [i18n.locale]: i18n.messages
               })};
               globalThis.loadApp();
+              if (!globalThis.readonly && ${Platform.OS === "android" && !!withController}) {
+                let timer, start, point, menu;
+                const dismiss = () => {
+                  if (menu) send("nn-dismiss-menu");
+                  menu = false;
+                };
+                const send = name => window.ReactNativeWebView.postMessage(name);
+                const stop = () => { clearTimeout(timer); start = null; };
+                const hide = () => {
+                  stop();
+                  dismiss();
+                  if (point) send("nn-hide-paste");
+                  point = null;
+                };
+                const locate = (target, x, y) => {
+                  if (!target || !target.closest || target.closest("a,button,input,textarea,img,video,[contenteditable=false]")) return;
+                  const scroller = target.closest("#editor-container-scroller");
+                  const host = scroller && scroller.querySelector(".theme-scope-editor");
+                  const body = target.closest(".ProseMirror") ||
+                    (host && host.querySelector(".ProseMirror, [contenteditable=true]"));
+                  if (!host || !host.classList.contains("s9-native-paste") || !body || !body.isContentEditable || !body.getClientRects().length) return;
+                  const blank = !body.contains(target);
+                  if (blank && (!host || !(host.contains(target) ||
+                    (host.nextElementSibling && host.nextElementSibling.contains(target)) ||
+                    (target === scroller && y >= host.getBoundingClientRect().top)))) return;
+                  return { body, x, y, blank };
+                };
+                const show = p => {
+                  stop();
+                  if (!p || !p.body.isConnected || !p.body.isContentEditable) return;
+                  point = p;
+                  send("nn-show-paste");
+                };
+                document.addEventListener("touchstart", e => {
+                  hide();
+                  if (e.touches.length !== 1) return;
+                  const t = e.touches[0];
+                  start = locate(e.target, t.clientX, t.clientY);
+                  if (start) timer = setTimeout(() => show(start), 380);
+                }, true);
+                document.addEventListener("touchmove", e => {
+                  const p = start || point;
+                  if (!p) return;
+                  const t = e.touches[0];
+                  if (e.touches.length !== 1 || Math.hypot(t.clientX-p.x,t.clientY-p.y) > 14) hide();
+                }, true);
+                document.addEventListener("touchend", () => {
+                  const tap = start;
+                  stop();
+                  if (!tap) return;
+                  timer = setTimeout(() => {
+                    const sel = window.getSelection();
+                    if (!tap.body.isConnected || !tap.body.isContentEditable ||
+                        !sel || !sel.isCollapsed || !tap.body.contains(sel.anchorNode) ||
+                        !tap.body.contains(document.activeElement)) return;
+                    const r = sel.rangeCount && sel.getRangeAt(0).getBoundingClientRect();
+                    const x = r && r.height ? r.left : tap.x;
+                    const y = r && r.height ? r.top + r.height / 2 : tap.y;
+                    menu = true;
+                    send("nn-menu:" + x / innerWidth + ":" + y / innerHeight);
+                  }, 165);
+                }, true);
+                document.addEventListener("touchcancel", stop, true);
+                document.addEventListener("scroll", () => { if (start) stop(); dismiss(); }, true);
+                document.addEventListener("keydown", hide, true);
+                document.addEventListener("beforeinput", hide, true);
+                window.addEventListener("blur", hide);
+                document.addEventListener("contextmenu", e => {
+                  if (!point) show(locate(e.target, e.clientX, e.clientY));
+                  if (point) e.preventDefault();
+                }, true);
+                window.nnPlacePasteCursor = () => {
+                  const p = point;
+                  point = null;
+                  if (!p || !p.body.isConnected || !p.body.isContentEditable) return;
+                  const body = p.body;
+                  let range = !p.blank && document.caretRangeFromPoint &&
+                    document.caretRangeFromPoint(p.x, p.y);
+                  if (!range || !body.contains(range.startContainer)) {
+                    range = document.createRange();
+                    range.selectNodeContents(body.lastElementChild || body);
+                    range.collapse(false);
+                  }
+                  body.focus({preventScroll:true});
+                  const selection = window.getSelection();
+                  selection.removeAllRanges();
+                  selection.addRange(range);
+                  setTimeout(() => send("nn-paste-ready"), 40);
+                };
+              }
+              true;
           `}
             useSharedProcessPool={false}
             javaScriptEnabled={true}
@@ -191,8 +289,77 @@ const Editor = React.memo(
             }}
             style={style}
             autoManageStatusBarEnabled={false}
-            onMessage={onMessage || undefined}
+            onMessage={(event) => {
+              const message = event.nativeEvent.data;
+              if (message === "nn-dismiss-menu") {
+                if (Platform.OS === "android") NativeModules.NNativeModule.hideNoteMenu();
+                return;
+              }
+              if (message.startsWith("nn-menu:")) {
+                if (readonly || !withController || Platform.OS !== "android") return;
+                const [, x, y] = message.split(":").map(Number);
+                const tabs = useTabStore.getState();
+                const tab = tabs.currentTab;
+                if (!tab || tabs.getTab(tab)?.session?.locked ||
+                    !(x >= 0 && x <= 1 && y >= 0 && y <= 1)) return;
+                const noteId = tabs.getNoteIdForTab(tab);
+                void NativeModules.NNativeModule.showNoteMenu(x, y).then((image: boolean) => {
+                  const current = useTabStore.getState();
+                  if (!image || current.currentTab !== tab ||
+                      current.getNoteIdForTab(tab) !== noteId || current.getTab(tab)?.session?.locked) return;
+                  void require("./tiptap/picker").default.pick({
+                    type: "clipboard", tabId: tab, noteId, reupload: false
+                  });
+                });
+                return;
+              }
+              if (message === "nn-hide-paste") {
+                setPasteTab(undefined);
+                pendingPaste.current = null;
+                return;
+              }
+              if (message === "nn-show-paste" || message === "nn-paste-ready") {
+                if (readonly || !withController || Platform.OS !== "android") return;
+                const tabs = useTabStore.getState();
+                const tab = tabs.currentTab;
+                if (!tab || tabs.getTab(tab)?.session?.locked) return;
+                if (message === "nn-show-paste") {
+                  setPasteTab(tab);
+                  return;
+                }
+                const pending = pendingPaste.current;
+                pendingPaste.current = null;
+                if (!pending || pending.tab !== tab || Date.now() > pending.until) return;
+                void require("./tiptap/picker").default.pick({
+                  type: "clipboard",
+                  tabId: tab,
+                  noteId: tabs.getNoteIdForTab(tab),
+                  reupload: false
+                });
+                return;
+              }
+              return onMessage?.(event);
+            }}
           />
+          {pasteTab && !readonly && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Paste image from clipboard"
+              style={{
+                position: "absolute", right: 16, top: 94, zIndex: 50,
+                elevation: 6, backgroundColor: "#00885B", borderRadius: 24,
+                paddingHorizontal: 20, paddingVertical: 14
+              }}
+              onPress={() => {
+                setPasteTab(undefined);
+                if (pasteTab !== useTabStore.getState().currentTab) return;
+                pendingPaste.current = { tab: pasteTab, until: Date.now() + 1500 };
+                editor.ref.current?.injectJavaScript("window.nnPlacePasteCursor && window.nnPlacePasteCursor(); true;");
+              }}
+            >
+              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Paste image</Text>
+            </Pressable>
+          )}
           <EditorOverlay editor={editor} editorId={editorId} />
         </>
       );

@@ -610,31 +610,6 @@ const Tiptap = ({
                   container={containerRef}
                   loading={controller.loading}
                 />
-                {nativePaste && !controller.loading && (
-                  <button
-                    type="button"
-                    aria-label="Paste image"
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      if (!event.isTrusted || !editors[tab.id]?.isEditable) return;
-                      controller.openFilePicker("clipboard");
-                    }}
-                    style={{
-                      background: "transparent",
-                      color: colors.primary.accent,
-                      border: 0,
-                      padding: "8px 6px",
-                      fontSize: 13,
-                      fontWeight: 600,
-                      minHeight: 44,
-                      whiteSpace: "nowrap",
-                      touchAction: "manipulation"
-                    }}
-                  >
-                    Paste image
-                  </button>
-                )}
                 <Tags settings={settings} loading={controller.loading} />
               </div>
 

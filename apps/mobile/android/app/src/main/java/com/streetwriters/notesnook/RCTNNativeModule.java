@@ -25,6 +25,13 @@ import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.WindowManager;
+import android.view.ActionMode;
+import android.view.Menu;
+import android.view.MenuItem;
+import android.view.View;
+import android.view.KeyEvent;
+import android.graphics.Rect;
+import android.webkit.WebView;
 import android.widget.RemoteViews;
 
 import com.facebook.react.bridge.Arguments;
@@ -59,6 +66,93 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
         return "NNativeModule";
     }
 
+
+    private ActionMode noteMenu;
+
+    @ReactMethod
+    public void hideNoteMenu() {
+        mContext.runOnUiQueueThread(() -> {
+            if (noteMenu != null) noteMenu.finish();
+        });
+    }
+
+    @ReactMethod
+    public void showNoteMenu(double x, double y, Promise result) {
+        mContext.runOnUiQueueThread(() -> {
+            if (noteMenu != null) noteMenu.finish();
+            Activity activity = getCurrentActivity();
+            View editor = activity == null ? null : activity.getCurrentFocus();
+            if (!(editor instanceof WebView) || !editor.hasWindowFocus()) {
+                result.resolve(false);
+                return;
+            }
+            View root = activity.findViewById(android.R.id.content);
+            // Anchor to the note without requesting WebView's PROCESS_TEXT actions.
+            noteMenu = root.startActionMode(new ActionMode.Callback2() {
+                boolean handled;
+
+                @Override public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+                    menu.add(Menu.NONE, 1, 0, "Clipboard").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+                    menu.add(Menu.NONE, android.R.id.selectAll, 1, android.R.string.selectAll)
+                        .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+                    return true;
+                }
+
+                @Override public boolean onPrepareActionMode(ActionMode mode, Menu menu) {
+                    return false;
+                }
+
+                @Override public void onGetContentRect(ActionMode mode, View view, Rect rect) {
+                    int[] from = new int[2], to = new int[2];
+                    editor.getLocationInWindow(from);
+                    root.getLocationInWindow(to);
+                    int left = from[0] - to[0] + (int)(x * editor.getWidth());
+                    int top = from[1] - to[1] + (int)(y * editor.getHeight());
+                    int gap = (int)(16 * root.getResources().getDisplayMetrics().density);
+                    rect.set(left, top - gap, left + 1, top + gap);
+                }
+
+                @Override public boolean onActionItemClicked(ActionMode mode, MenuItem item) {
+                    if (handled || activity.getCurrentFocus() != editor || !editor.hasWindowFocus()) {
+                        mode.finish();
+                        return true;
+                    }
+                    handled = true;
+                    mode.finish();
+                    boolean select = item.getItemId() == android.R.id.selectAll;
+                    if (!select) {
+                        try {
+                            ClipboardManager cm = mContext.getSystemService(ClipboardManager.class);
+                            ClipData clip = cm == null ? null : cm.getPrimaryClip();
+                            java.util.LinkedHashSet<String> images = new java.util.LinkedHashSet<>();
+                            collectImageSources(clip, images, 0);
+                            if (!images.isEmpty()) {
+                                result.resolve(true);
+                                return true;
+                            }
+                        } catch (RuntimeException ignored) {
+                            // Let WebView attempt a standard paste.
+                        }
+                    }
+                    // Keep plain and rich text inside WebView's normal editing path.
+                    long now = android.os.SystemClock.uptimeMillis();
+                    int key = select ? KeyEvent.KEYCODE_A : KeyEvent.KEYCODE_V;
+                    for (int action : new int[]{KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
+                        editor.dispatchKeyEvent(new KeyEvent(now, now, action, key, 0,
+                            KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON));
+                    }
+                    result.resolve(false);
+                    return true;
+                }
+
+                @Override public void onDestroyActionMode(ActionMode mode) {
+                    if (noteMenu == mode) noteMenu = null;
+                    if (!handled) result.resolve(false);
+                }
+            }, ActionMode.TYPE_FLOATING);
+            if (noteMenu == null) result.resolve(false);
+        });
+    }
 
     // Read only on an explicit paste. Never expose the source URI to cleanup code.
     // Only use shared content and inline image bytes. Never follow web or file links.
