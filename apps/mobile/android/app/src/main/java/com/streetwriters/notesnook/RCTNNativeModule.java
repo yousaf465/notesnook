@@ -78,11 +78,24 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 try {
                     Object stream = intent.getParcelableExtra(Intent.EXTRA_STREAM);
                     if (stream instanceof Uri) addImageSource(sources, stream.toString());
+                    if (stream == null && Intent.ACTION_SEND_MULTIPLE.equals(intent.getAction())) {
+                        java.util.ArrayList<Uri> uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                        if (uris != null) for (Uri uri : uris) {
+                            if (uri != null) addImageSource(sources, uri.toString());
+                        }
+                    }
                     collectImageSources(intent.getClipData(), sources, depth + 1);
                 } catch (RuntimeException ignored) { }
             }
             CharSequence text = item.getText();
             if (text != null) addImageSource(sources, text.toString().trim());
+            if (text instanceof android.text.Spanned) {
+                android.text.Spanned spans = (android.text.Spanned) text;
+                for (android.text.style.ImageSpan span : spans.getSpans(
+                        0, spans.length(), android.text.style.ImageSpan.class)) {
+                    addImageSource(sources, span.getSource());
+                }
+            }
             String html = item.getHtmlText();
             if (html != null) {
                 java.util.regex.Matcher tag = java.util.regex.Pattern.compile(
@@ -137,6 +150,87 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
             promise.reject("CLIP_UNAVAILABLE", "The clipboard has no accessible image. Smart Select may have saved it to Gallery.");
             return;
         }
+        copyImageSources(sources, promise);
+    }
+
+    // Samsung's keyboard can deliver a selected history item through the IME
+    // even if the system clipboard contains text or an inaccessible image.
+    @ReactMethod
+    public void selectKeyboardImage(Promise promise) {
+        mContext.runOnUiQueueThread(() -> {
+            Activity activity = getCurrentActivity();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed() ||
+                    Build.VERSION.SDK_INT < 25) {
+                promise.reject("CLIP_IME", "Choose the saved screenshot in Gallery.");
+                return;
+            }
+            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(activity)
+                    .setTitle("Paste from keyboard")
+                    .setMessage("Open Clipboard on your keyboard, then tap the image. If it is missing, use Gallery.")
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton("Gallery", null)
+                    .create();
+            java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+            android.widget.EditText field = new android.widget.EditText(activity) {
+                @Override public android.view.inputmethod.InputConnection onCreateInputConnection(
+                        android.view.inputmethod.EditorInfo info) {
+                    android.view.inputmethod.InputConnection base = super.onCreateInputConnection(info);
+                    if (base == null) return null;
+                    info.contentMimeTypes = new String[]{"image/*"};
+                    return new android.view.inputmethod.InputConnectionWrapper(base, false) {
+                        @Override public boolean commitContent(
+                                android.view.inputmethod.InputContentInfo item, int flags, Bundle opts) {
+                            if (item == null || !"content".equals(item.getContentUri().getScheme())
+                                    || !done.compareAndSet(false, true)) return false;
+                            boolean grant = (flags & android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0;
+                            try {
+                                if (grant) item.requestPermission();
+                                java.util.LinkedHashSet<String> sources = new java.util.LinkedHashSet<>();
+                                addImageSource(sources, item.getContentUri().toString());
+                                mContext.runOnNativeModulesQueueThread(() -> {
+                                    try {
+                                        copyImageSources(sources, promise);
+                                    } finally {
+                                        if (grant) item.releasePermission();
+                                    }
+                                });
+                            } catch (RuntimeException error) {
+                                promise.reject("CLIP_ACCESS", "The keyboard could not share this image.");
+                            }
+                            dialog.dismiss();
+                            return true;
+                        }
+                    };
+                }
+            };
+            field.setHint("Select an image from Clipboard");
+            field.setSingleLine(true);
+            field.setSaveEnabled(false);
+            field.setFilters(new android.text.InputFilter[]{(src, start, end, dest, dstart, dend) -> {
+                if (end > start) field.setError("Select an image instead of text.");
+                return "";
+            }});
+            dialog.setView(field);
+            dialog.setOnDismissListener(d -> {
+                if (done.compareAndSet(false, true)) promise.resolve(null);
+            });
+            dialog.setOnShowListener(d -> {
+                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                    if (done.compareAndSet(false, true)) promise.resolve("gallery");
+                    dialog.dismiss();
+                });
+                field.requestFocus();
+                field.post(() -> {
+                    if (dialog.isShowing()) activity.getSystemService(
+                            android.view.inputmethod.InputMethodManager.class).showSoftInput(
+                            field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                });
+            });
+            dialog.show();
+        });
+    }
+
+    private void copyImageSources(java.util.LinkedHashSet<String> sources, Promise promise) {
         boolean tooLarge = false;
         boolean unsupported = false;
         for (String source : sources) {

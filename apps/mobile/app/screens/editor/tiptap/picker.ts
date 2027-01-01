@@ -240,8 +240,27 @@ const pasteImage = async (options: PickerOptions) => {
   let image: Image | null = null;
   try {
     try {
-      image = await NativeModules.NNativeModule.copyClipboardImage();
-      if (!image) throw new Error("Android did not provide an image.");
+      const stillEditing = () => {
+        const tabs = useTabStore.getState();
+        return !!options.tabId && options.tabId === tabs.currentTab &&
+          tabs.getNoteIdForTab(options.tabId) === options.noteId &&
+          !tabs.getTab(options.tabId)?.session?.locked;
+      };
+      try {
+        image = await NativeModules.NNativeModule.copyClipboardImage();
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (!code || !["CLIP_UNAVAILABLE", "CLIP_ACCESS", "CLIP_EMPTY"].includes(code)) throw error;
+        if (!stillEditing()) return;
+        const selected: Image | "gallery" | null =
+          await NativeModules.NNativeModule.selectKeyboardImage();
+        if (selected === "gallery") {
+          if (stillEditing()) void pick({ ...options, type: "image" });
+          return;
+        }
+        image = selected;
+      }
+      if (!image || !stillEditing()) return;
     } catch (error) {
       ToastManager.show({
         heading: "Couldn’t paste this image",
