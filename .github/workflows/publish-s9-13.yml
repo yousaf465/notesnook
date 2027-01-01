@@ -1,0 +1,27 @@
+name: Publish verified S9 APK 13
+on:
+  push:
+    branches: [publish-s9-build-13]
+    paths: [.github/workflows/publish-s9-13.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'yousaf465/notesnook'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify signed artifact and publish prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh api repos/yousaf465/notesnook/actions/artifacts/18408756933/zip > signed.zip
+          echo 'dbb95f5d6f8a15a7d0e650cf768dacc381fa60bdcb3f16c9dc4ed420f82a923a  signed.zip' | sha256sum -c -
+          unzip -p signed.zip Notesnook-S9-Stable.apk > Notesnook-S9-13.apk
+          echo 'c46a64b30c6e71804d7ee5a6ad1df2200429c5544933d678d3980b7add94d9cb  Notesnook-S9-13.apk' | sha256sum -c -
+          gh release create s9-build-13 Notesnook-S9-13.apk -R yousaf465/notesnook --target 86d338f8dee64dd41c76ce760187a1f2b6484b9a --prerelease --title 'Notesnook S9 test build 13' --notes 'Unofficial ARM64 Android test build. Source is available under this tag. APK SHA-256 c46a64b30c6e71804d7ee5a6ad1df2200429c5544933d678d3980b7add94d9cb'
+      - name: Check anonymous direct APK download
+        run: |
+          curl --retry 5 --retry-all-errors -fsSL https://github.com/yousaf465/notesnook/releases/download/s9-build-13/Notesnook-S9-13.apk -o downloaded.apk
+          echo 'c46a64b30c6e71804d7ee5a6ad1df2200429c5544933d678d3980b7add94d9cb  downloaded.apk' | sha256sum -c -
