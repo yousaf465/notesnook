@@ -50,6 +50,7 @@ type PickerOptions = {
   noteId?: string;
   tabId?: string;
   type: "image" | "camera" | "file" | "clipboard";
+  keyboard?: boolean;
   reupload: boolean;
   hash?: string;
   context?: string;
@@ -246,19 +247,17 @@ const pasteImage = async (options: PickerOptions) => {
           tabs.getNoteIdForTab(options.tabId) === options.noteId &&
           !tabs.getTab(options.tabId)?.session?.locked;
       };
-      try {
-        image = await NativeModules.NNativeModule.copyClipboardImage();
-      } catch (error) {
-        const code = (error as { code?: string }).code;
-        if (!code || !["CLIP_UNAVAILABLE", "CLIP_ACCESS", "CLIP_EMPTY"].includes(code)) throw error;
-        if (!stillEditing()) return;
-        const selected: Image | "gallery" | null =
-          await NativeModules.NNativeModule.selectKeyboardImage();
-        if (selected === "gallery") {
-          if (stillEditing()) void pick({ ...options, type: "image" });
-          return;
+      if (!stillEditing()) return;
+      if (!options.keyboard) {
+        try {
+          image = await NativeModules.NNativeModule.copyClipboardImage();
+        } catch (error) {
+          const code = (error as { code?: string }).code;
+          if (!code || !["CLIP_UNAVAILABLE", "CLIP_ACCESS", "CLIP_EMPTY"].includes(code)) throw error;
         }
-        image = selected;
+      }
+      if (!image && stillEditing()) {
+        image = await NativeModules.NNativeModule.selectKeyboardImage();
       }
       if (!image || !stillEditing()) return;
     } catch (error) {

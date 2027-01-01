@@ -110,13 +110,20 @@ const Editor = React.memo(
         noToolbar,
         noHeader
       });
-      const [pasteTab, setPasteTab] = useState<string>();
-      const pendingPaste = useRef<{ tab: string; until: number } | null>(null);
+      const [pasteTab, setPasteTab] = useState<{ tab: string; x: number; y: number }>();
+      const [bounds, setBounds] = useState({ width: 360, height: 600 });
+      const pendingPaste = useRef<{ tab: string; until: number; keyboard: boolean } | null>(null);
       useEffect(() => {
         if (!pasteTab) return;
         const timeout = setTimeout(() => setPasteTab(undefined), 8000);
         return () => clearTimeout(timeout);
       }, [pasteTab]);
+      const beginPaste = (keyboard: boolean) => {
+        if (!pasteTab || pendingPaste.current || pasteTab.tab !== useTabStore.getState().currentTab) return;
+        setPasteTab(undefined);
+        pendingPaste.current = { tab: pasteTab.tab, until: Date.now() + 2000, keyboard };
+        editor.ref.current?.injectJavaScript("window.nnPlacePasteCursor && window.nnPlacePasteCursor(); true;");
+      };
       const [renderKey, setRenderKey] = useState(
         randId("editor-id") + editorId
       );
@@ -195,7 +202,7 @@ const Editor = React.memo(
                   stop();
                   if (!p || !p.body.isConnected || !p.body.isContentEditable) return;
                   point = p;
-                  send("nn-show-paste");
+                  send("nn-show-paste:" + p.x / innerWidth + ":" + p.y / innerHeight);
                 };
                 document.addEventListener("touchstart", e => {
                   hide();
@@ -265,6 +272,10 @@ const Editor = React.memo(
             }}
             style={style}
             autoManageStatusBarEnabled={false}
+            onLayout={(event) => {
+              const { width, height } = event.nativeEvent.layout;
+              setBounds({ width, height });
+            }}
             onMessage={(event) => {
               const message = event.nativeEvent.data;
               if (message === "nn-hide-paste") {
@@ -272,13 +283,17 @@ const Editor = React.memo(
                 pendingPaste.current = null;
                 return;
               }
-              if (message === "nn-show-paste" || message === "nn-paste-ready") {
+              if (message.startsWith("nn-show-paste:") || message === "nn-paste-ready") {
                 if (readonly || !withController || Platform.OS !== "android") return;
                 const tabs = useTabStore.getState();
                 const tab = tabs.currentTab;
                 if (!tab || tabs.getTab(tab)?.session?.locked) return;
-                if (message === "nn-show-paste") {
-                  setPasteTab(tab);
+                if (message.startsWith("nn-show-paste:")) {
+                  const [, x, y] = message.split(":").map(Number);
+                  if (Number.isFinite(x) && Number.isFinite(y)) {
+                    pendingPaste.current = null;
+                    setPasteTab({ tab, x, y });
+                  }
                   return;
                 }
                 const pending = pendingPaste.current;
@@ -286,6 +301,7 @@ const Editor = React.memo(
                 if (!pending || pending.tab !== tab || Date.now() > pending.until) return;
                 void require("./tiptap/picker").default.pick({
                   type: "clipboard",
+                  keyboard: pending.keyboard,
                   tabId: tab,
                   noteId: tabs.getNoteIdForTab(tab),
                   reupload: false
@@ -298,20 +314,22 @@ const Editor = React.memo(
           {pasteTab && !readonly && (
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Paste image from clipboard"
+              accessibilityLabel="Clipboard"
+              accessibilityHint="Tap to paste an image or hold to choose from the keyboard clipboard"
               style={{
-                position: "absolute", right: 16, top: 94, zIndex: 50,
+                position: "absolute", zIndex: 50,
+                left: Math.max(6, Math.min(bounds.width - 126, bounds.width * pasteTab.x - 60)),
+                top: Math.max(6, Math.min(bounds.height - 60,
+                  bounds.height * pasteTab.y + (pasteTab.y > 0.68 ? -84 : 28))),
+                width: 120, alignItems: "center",
                 elevation: 6, backgroundColor: "#116344", borderRadius: 24,
-                paddingHorizontal: 20, paddingVertical: 14
+                paddingHorizontal: 6, paddingVertical: 14
               }}
-              onPress={() => {
-                setPasteTab(undefined);
-                if (pasteTab !== useTabStore.getState().currentTab) return;
-                pendingPaste.current = { tab: pasteTab, until: Date.now() + 1500 };
-                editor.ref.current?.injectJavaScript("window.nnPlacePasteCursor && window.nnPlacePasteCursor(); true;");
-              }}
+              onPress={() => beginPaste(false)}
+              delayLongPress={370}
+              onLongPress={() => beginPaste(true)}
             >
-              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Paste image</Text>
+              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Clipboard</Text>
             </Pressable>
           )}
           <EditorOverlay editor={editor} editorId={editorId} />

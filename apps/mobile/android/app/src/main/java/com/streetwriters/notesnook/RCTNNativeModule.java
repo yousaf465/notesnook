@@ -164,14 +164,32 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 promise.reject("CLIP_IME", "Choose the saved screenshot in Gallery.");
                 return;
             }
-            android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(activity)
-                    .setTitle("Paste from keyboard")
-                    .setMessage("Open Clipboard on your keyboard, then tap the image. If it is missing, use Gallery.")
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton("Gallery", null)
-                    .create();
+            android.view.ViewGroup host = activity.findViewById(android.R.id.content);
+            if (host == null) {
+                promise.resolve(null);
+                return;
+            }
+            float dp = activity.getResources().getDisplayMetrics().density;
+            android.widget.LinearLayout chip = new android.widget.LinearLayout(activity);
+            chip.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            chip.setElevation(8 * dp);
+            android.graphics.drawable.GradientDrawable bg = new android.graphics.drawable.GradientDrawable();
+            bg.setColor(Color.parseColor("#116344"));
+            bg.setCornerRadius(24 * dp);
+            chip.setBackground(bg);
             java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
             android.widget.EditText field = new android.widget.EditText(activity) {
+                @Override public boolean onKeyPreIme(int keyCode, android.view.KeyEvent event) {
+                    if (keyCode == android.view.KeyEvent.KEYCODE_BACK &&
+                            event.getAction() == android.view.KeyEvent.ACTION_UP) {
+                        post(() -> host.removeView(chip));
+                    }
+                    return super.onKeyPreIme(keyCode, event);
+                }
+                @Override protected void onDetachedFromWindow() {
+                    if (done.compareAndSet(false, true)) promise.resolve(null);
+                    super.onDetachedFromWindow();
+                }
                 @Override public android.view.inputmethod.InputConnection onCreateInputConnection(
                         android.view.inputmethod.EditorInfo info) {
                     android.view.inputmethod.InputConnection base = super.onCreateInputConnection(info);
@@ -197,36 +215,59 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                             } catch (RuntimeException error) {
                                 promise.reject("CLIP_ACCESS", "The keyboard could not share this image.");
                             }
-                            dialog.dismiss();
+                            chip.post(() -> host.removeView(chip));
                             return true;
                         }
                     };
                 }
             };
-            field.setHint("Select an image from Clipboard");
+            field.setHint("Clipboard");
+            field.setHintTextColor(Color.WHITE);
+            field.setTextSize(15);
+            field.setBackground(null);
+            field.setPadding((int)(14 * dp), 0, 0, 0);
             field.setSingleLine(true);
             field.setSaveEnabled(false);
+            field.setCursorVisible(false);
+            field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE |
+                    android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            field.setOnEditorActionListener((v, action, key) -> {
+                host.removeView(chip);
+                return true;
+            });
             field.setFilters(new android.text.InputFilter[]{(src, start, end, dest, dstart, dend) -> {
-                if (end > start) field.setError("Select an image instead of text.");
+                if (end > start) field.setHint("Images only");
                 return "";
             }});
-            dialog.setView(field);
-            dialog.setOnDismissListener(d -> {
-                if (done.compareAndSet(false, true)) promise.resolve(null);
+            int height = Math.round(48 * dp);
+            chip.addView(field, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, height);
+            android.widget.TextView close = new android.widget.TextView(activity);
+            close.setContentDescription("Close clipboard");
+            close.setGravity(android.view.Gravity.CENTER);
+            close.setText("×");
+            close.setTextSize(22);
+            close.setTextColor(Color.WHITE);
+            close.setOnClickListener(v -> host.removeView(chip));
+            chip.addView(close, height, height);
+            android.widget.FrameLayout.LayoutParams layout = new android.widget.FrameLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT, height,
+                    android.view.Gravity.TOP | android.view.Gravity.END);
+            layout.topMargin = Math.round(64 * dp);
+            layout.setMarginEnd(Math.round(12 * dp));
+            host.addView(chip, layout);
+            field.setOnFocusChangeListener((v, focused) -> {
+                if (!focused) chip.post(() -> host.removeView(chip));
             });
-            dialog.setOnShowListener(d -> {
-                dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                    if (done.compareAndSet(false, true)) promise.resolve("gallery");
-                    dialog.dismiss();
-                });
-                field.requestFocus();
-                field.post(() -> {
-                    if (dialog.isShowing()) activity.getSystemService(
-                            android.view.inputmethod.InputMethodManager.class).showSoftInput(
-                            field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-                });
+            if (!field.requestFocus()) {
+                host.removeView(chip);
+                return;
+            }
+            field.post(() -> {
+                if (field.isAttachedToWindow() && field.hasFocus()) {
+                    activity.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                            .showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+                }
             });
-            dialog.show();
         });
     }
 
