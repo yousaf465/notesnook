@@ -60,6 +60,7 @@ const Tiptap = ({
   settings: Settings;
   getContentDiv: () => HTMLElement;
 }) => {
+  const android = /Android/i.test(navigator.userAgent);
   const contentPlaceholderRef = useRef<HTMLDivElement>(null);
   const { colors } = useThemeColors();
   const tab = useTabContext();
@@ -69,6 +70,7 @@ const Tiptap = ({
   const containerRef = useRef<HTMLDivElement>(null);
   const noteStateUpdateTimer = useRef<NodeJS.Timeout>();
   const tabRef = useRef<TabItem>(tab);
+  const nativePaste = android && !settings.readonly && !tab.session?.readonly && !tab.session?.locked;
   const biometryAvailable = useTabStore((state) => state.biometryAvailable);
   const biometryEnrolled = useTabStore((state) => state.biometryEnrolled);
   const editorRoot = useRef<HTMLDivElement>(null);
@@ -608,6 +610,31 @@ const Tiptap = ({
                   container={containerRef}
                   loading={controller.loading}
                 />
+                {nativePaste && !controller.loading && (
+                  <button
+                    type="button"
+                    aria-label="Paste image"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      if (!event.isTrusted || !editors[tab.id]?.isEditable) return;
+                      controller.openFilePicker("clipboard");
+                    }}
+                    style={{
+                      background: "transparent",
+                      color: colors.primary.accent,
+                      border: 0,
+                      padding: "8px 6px",
+                      fontSize: 13,
+                      fontWeight: 600,
+                      minHeight: 44,
+                      whiteSpace: "nowrap",
+                      touchAction: "manipulation"
+                    }}
+                  >
+                    Paste image
+                  </button>
+                )}
                 <Tags settings={settings} loading={controller.loading} />
               </div>
 
@@ -933,9 +960,29 @@ const Tiptap = ({
               display: tab.session?.locked ? "none" : "block"
             }}
             ref={contentPlaceholderRef}
-            className="theme-scope-editor"
+            className={nativePaste ? "theme-scope-editor s9-native-paste" : "theme-scope-editor"}
           />
 
+          {nativePaste ? (
+            <style>{`
+              #editor-container-scroller > .s9-native-paste {
+                display: flex !important;
+                flex: 1 0 auto;
+                min-height: 100px;
+                flex-direction: column;
+              }
+              .s9-native-paste > .main-editor {
+                display: flex;
+                flex-direction: column;
+              }
+              .s9-native-paste > .main-editor > .ProseMirror {
+                flex: 1 0 auto;
+                min-height: 100px;
+                -webkit-user-select: text;
+                -webkit-touch-callout: default;
+              }
+            `}</style>
+          ) : (
           <div
             onClick={(e) => {
               if (tab.session?.locked) return;
@@ -954,6 +1001,7 @@ const Tiptap = ({
               minHeight: 100
             }}
           />
+          )}
         </div>
 
         <TiptapEditorWrapper

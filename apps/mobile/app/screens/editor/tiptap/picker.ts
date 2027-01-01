@@ -50,7 +50,6 @@ type PickerOptions = {
   noteId?: string;
   tabId?: string;
   type: "image" | "camera" | "file" | "clipboard";
-  keyboard?: boolean;
   reupload: boolean;
   hash?: string;
   context?: string;
@@ -248,17 +247,7 @@ const pasteImage = async (options: PickerOptions) => {
           !tabs.getTab(options.tabId)?.session?.locked;
       };
       if (!stillEditing()) return;
-      if (!options.keyboard) {
-        try {
-          image = await NativeModules.NNativeModule.copyClipboardImage();
-        } catch (error) {
-          const code = (error as { code?: string }).code;
-          if (!code || !["CLIP_UNAVAILABLE", "CLIP_ACCESS", "CLIP_EMPTY"].includes(code)) throw error;
-        }
-      }
-      if (!image && stillEditing()) {
-        image = await NativeModules.NNativeModule.selectKeyboardImage();
-      }
+      image = await NativeModules.NNativeModule.copyClipboardImage();
       if (!image || !stillEditing()) return;
     } catch (error) {
       ToastManager.show({

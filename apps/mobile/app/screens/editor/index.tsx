@@ -28,7 +28,7 @@ import React, {
   useRef,
   useState
 } from "react";
-import { Platform, Pressable, Text, ViewStyle } from "react-native";
+import { Platform, ViewStyle } from "react-native";
 import WebView from "react-native-webview";
 import { ShouldStartLoadRequest } from "react-native-webview/lib/WebViewTypes";
 import { notesnook } from "../../../e2e/test.ids";
@@ -110,20 +110,6 @@ const Editor = React.memo(
         noToolbar,
         noHeader
       });
-      const [pasteTab, setPasteTab] = useState<{ tab: string; x: number; y: number }>();
-      const [bounds, setBounds] = useState({ width: 360, height: 600 });
-      const pendingPaste = useRef<{ tab: string; until: number; keyboard: boolean } | null>(null);
-      useEffect(() => {
-        if (!pasteTab) return;
-        const timeout = setTimeout(() => setPasteTab(undefined), 8000);
-        return () => clearTimeout(timeout);
-      }, [pasteTab]);
-      const beginPaste = (keyboard: boolean) => {
-        if (!pasteTab || pendingPaste.current || pasteTab.tab !== useTabStore.getState().currentTab) return;
-        setPasteTab(undefined);
-        pendingPaste.current = { tab: pasteTab.tab, until: Date.now() + 2000, keyboard };
-        editor.ref.current?.injectJavaScript("window.nnPlacePasteCursor && window.nnPlacePasteCursor(); true;");
-      };
       const [renderKey, setRenderKey] = useState(
         randId("editor-id") + editorId
       );
@@ -176,73 +162,6 @@ const Editor = React.memo(
                 [i18n.locale]: i18n.messages
               })};
               globalThis.loadApp();
-              if (!globalThis.readonly && ${Platform.OS === "android" && !!withController}) {
-                let timer, start, point;
-                const send = name => window.ReactNativeWebView.postMessage(name);
-                const stop = () => { clearTimeout(timer); start = null; };
-                const hide = () => {
-                  stop();
-                  if (point) send("nn-hide-paste");
-                  point = null;
-                };
-                const locate = (target, x, y) => {
-                  if (!target || !target.closest || target.closest("a,button,input,textarea,[contenteditable=false]")) return;
-                  const scroller = target.closest("#editor-container-scroller");
-                  const host = scroller && scroller.querySelector(".theme-scope-editor");
-                  const body = target.closest(".ProseMirror") ||
-                    (host && host.querySelector(".ProseMirror, [contenteditable=true]"));
-                  if (!body || !body.isContentEditable || !body.getClientRects().length) return;
-                  const blank = !body.contains(target);
-                  if (blank && (!host || !(host.contains(target) ||
-                    (host.nextElementSibling && host.nextElementSibling.contains(target)) ||
-                    (target === scroller && y >= host.getBoundingClientRect().top)))) return;
-                  return { body, x, y, blank };
-                };
-                const show = p => {
-                  stop();
-                  if (!p || !p.body.isConnected || !p.body.isContentEditable) return;
-                  point = p;
-                  send("nn-show-paste:" + p.x / innerWidth + ":" + p.y / innerHeight);
-                };
-                document.addEventListener("touchstart", e => {
-                  hide();
-                  if (e.touches.length !== 1) return;
-                  const t = e.touches[0];
-                  start = locate(e.target, t.clientX, t.clientY);
-                  if (start) timer = setTimeout(() => show(start), 380);
-                }, true);
-                document.addEventListener("touchmove", e => {
-                  const p = start || point;
-                  if (!p) return;
-                  const t = e.touches[0];
-                  if (e.touches.length !== 1 || Math.hypot(t.clientX-p.x,t.clientY-p.y) > 14) hide();
-                }, true);
-                document.addEventListener("touchend", stop, true);
-                document.addEventListener("touchcancel", stop, true);
-                document.addEventListener("scroll", stop, true);
-                document.addEventListener("contextmenu", e => {
-                  if (!point) show(locate(e.target, e.clientX, e.clientY));
-                }, true);
-                window.nnPlacePasteCursor = () => {
-                  const p = point;
-                  point = null;
-                  if (!p || !p.body.isConnected || !p.body.isContentEditable) return;
-                  const body = p.body;
-                  let range = !p.blank && document.caretRangeFromPoint &&
-                    document.caretRangeFromPoint(p.x, p.y);
-                  if (!range || !body.contains(range.startContainer)) {
-                    range = document.createRange();
-                    range.selectNodeContents(body.lastElementChild || body);
-                    range.collapse(false);
-                  }
-                  body.focus({preventScroll:true});
-                  const selection = window.getSelection();
-                  selection.removeAllRanges();
-                  selection.addRange(range);
-                  setTimeout(() => send("nn-paste-ready"), 40);
-                };
-              }
-              true;
           `}
             useSharedProcessPool={false}
             javaScriptEnabled={true}
@@ -272,66 +191,8 @@ const Editor = React.memo(
             }}
             style={style}
             autoManageStatusBarEnabled={false}
-            onLayout={(event) => {
-              const { width, height } = event.nativeEvent.layout;
-              setBounds({ width, height });
-            }}
-            onMessage={(event) => {
-              const message = event.nativeEvent.data;
-              if (message === "nn-hide-paste") {
-                setPasteTab(undefined);
-                pendingPaste.current = null;
-                return;
-              }
-              if (message.startsWith("nn-show-paste:") || message === "nn-paste-ready") {
-                if (readonly || !withController || Platform.OS !== "android") return;
-                const tabs = useTabStore.getState();
-                const tab = tabs.currentTab;
-                if (!tab || tabs.getTab(tab)?.session?.locked) return;
-                if (message.startsWith("nn-show-paste:")) {
-                  const [, x, y] = message.split(":").map(Number);
-                  if (Number.isFinite(x) && Number.isFinite(y)) {
-                    pendingPaste.current = null;
-                    setPasteTab({ tab, x, y });
-                  }
-                  return;
-                }
-                const pending = pendingPaste.current;
-                pendingPaste.current = null;
-                if (!pending || pending.tab !== tab || Date.now() > pending.until) return;
-                void require("./tiptap/picker").default.pick({
-                  type: "clipboard",
-                  keyboard: pending.keyboard,
-                  tabId: tab,
-                  noteId: tabs.getNoteIdForTab(tab),
-                  reupload: false
-                });
-                return;
-              }
-              return onMessage?.(event);
-            }}
+            onMessage={onMessage || undefined}
           />
-          {pasteTab && !readonly && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Clipboard"
-              accessibilityHint="Tap to paste an image or hold to choose from the keyboard clipboard"
-              style={{
-                position: "absolute", zIndex: 50,
-                left: Math.max(6, Math.min(bounds.width - 126, bounds.width * pasteTab.x - 60)),
-                top: Math.max(6, Math.min(bounds.height - 60,
-                  bounds.height * pasteTab.y + (pasteTab.y > 0.68 ? -84 : 28))),
-                width: 120, alignItems: "center",
-                elevation: 6, backgroundColor: "#116344", borderRadius: 24,
-                paddingHorizontal: 6, paddingVertical: 14
-              }}
-              onPress={() => beginPaste(false)}
-              delayLongPress={370}
-              onLongPress={() => beginPaste(true)}
-            >
-              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Clipboard</Text>
-            </Pressable>
-          )}
           <EditorOverlay editor={editor} editorId={editorId} />
         </>
       );

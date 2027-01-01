@@ -83,7 +83,7 @@ export type EditorController = {
   scroll: (event: React.UIEvent<HTMLDivElement, UIEvent>) => void;
   title: string;
   setTitle: React.Dispatch<React.SetStateAction<string>>;
-  openFilePicker: (type: "image" | "file" | "camera") => void;
+  openFilePicker: (type: "image" | "file" | "camera" | "clipboard") => void;
   downloadAttachment: (attachment: Attachment) => void;
   previewAttachment: (attachment: Attachment) => void;
   content: MutableRefObject<string | null>;
@@ -440,7 +440,7 @@ export function useEditorController({
     };
   }, [onMessage]);
 
-  const openFilePicker = useCallback((type: "image" | "file" | "camera") => {
+  const openFilePicker = useCallback((type: "image" | "file" | "camera" | "clipboard") => {
     post(
       EditorEvents.filepicker,
       type,
