@@ -1,0 +1,72 @@
+name: Publish verified S9 APK 18
+on:
+  push:
+    branches: [publish-s9-build-18]
+    paths: [.github/workflows/publish-s9-18.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'yousaf465/notesnook'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify artifact and S9 signing certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          gh api repos/yousaf465/notesnook/actions/artifacts/18471319636/zip > signed.zip
+          echo '0fae6bea70250c46979ca36853f0ec930ef336177f7f50843cf1c47fb3fcc1a1  signed.zip' | sha256sum -c -
+          unzip -p signed.zip Notesnook-S9-Stable.apk > Notesnook-S9-18.apk
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --min-sdk-version 29 --max-sdk-version 29 --print-certs Notesnook-S9-18.apk | grep 'fa1b18fc0d8af8fab190be7e40720fa1007eb9743d0ebcdfe3566a7d7da537a8'
+      - name: Publish signed prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create s9-build-18 Notesnook-S9-18.apk -R yousaf465/notesnook --target 49803e615847f839a8b06f3c6703bbfbdc466602 --prerelease --title 'Notesnook S9 test build 18' --notes "Unofficial ARM64 Android test build. Receive keyboard images in the active note and keep the input open while copying the selected image. Source is available under this tag. SHA-256 $(sha256sum Notesnook-S9-18.apk)"
+      - name: Verify anonymous direct download
+        run: |
+          curl --retry 5 --retry-all-errors -fsSL https://github.com/yousaf465/notesnook/releases/download/s9-build-18/Notesnook-S9-18.apk -o downloaded.apk
+          cmp downloaded.apk Notesnook-S9-18.apk
+
+  install:
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    permissions: {}
+    steps:
+      - name: Verify Android in-place updates
+        run: |
+          set -eo pipefail
+          for n in 15 16 17 18; do
+            curl -fsSL --retry 3 "https://github.com/yousaf465/notesnook/releases/download/s9-build-$n/Notesnook-S9-$n.apk" -o "$n.apk"
+          done
+          echo "e677ee472ae907696a7738a851549bdfb597ac87b3595df8d63718b26962457d  15.apk" | sha256sum -c -
+          echo "266b6e03cef0cfc0cacdf62c37c12151a6696ec1036e32623ae498f76f0bf897  16.apk" | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sudo chown "$(whoami)" /dev/kvm
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64' > /tmp/installation.log
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n s9check -k 'system-images;android-30;google_apis;x86_64'
+          avdmanager list avd
+          if [ ! -f "$ANDROID_AVD_HOME/s9check.ini" ]; then
+            found=$(find "$HOME" -name s9check.ini -print -quit)
+            test -n "$found"
+            export ANDROID_AVD_HOME="$(dirname "$found")"
+          fi
+          emulator -list-avds
+          emulator -avd s9check -no-window -no-snapshot -no-audio -gpu swiftshader_indirect -no-boot-anim >/tmp/emulog 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 150 adb wait-for-device || { tail -30 /tmp/emulog; exit 1; }
+          timeout 250 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          adb shell getprop ro.product.cpu.abilist
+          curl -fsSL https://github.com/yousaf465/notesnook/releases/download/s9-build-17/Notesnook-S9-Parallel-17.apk -o parallel.apk
+          adb install 15.apk
+          adb install -r 16.apk || echo "Build 16 failed, testing 17 over 15"
+          adb install -r 17.apk
+          adb install -r 18.apk
+          adb install parallel.apk
+          adb shell dumpsys package com.streetwriters.notesnook.s9test | grep 'versionCode=21 '
