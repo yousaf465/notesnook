@@ -68,6 +68,7 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
 
 
     private ActionMode noteMenu;
+    private static final int HISTORY_ACTION = View.generateViewId();
 
     @ReactMethod
     public void hideNoteMenu() {
@@ -93,7 +94,7 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
 
                 @Override public boolean onCreateActionMode(ActionMode mode, Menu menu) {
                     menu.add(Menu.NONE, android.R.id.paste, 0, android.R.string.paste).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
-                    menu.add(Menu.NONE, 1, 1, "Clipboard").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
+                    menu.add(Menu.NONE, HISTORY_ACTION, 1, "Clipboard").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
                     menu.add(Menu.NONE, android.R.id.selectAll, 2, android.R.string.selectAll)
                         .setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS);
                     return true;
@@ -120,11 +121,15 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                     }
                     handled = true;
                     mode.finish();
-                    if (item.getItemId() == 1) {
+                    if (item.getItemId() == HISTORY_ACTION) {
                         result.resolve("history");
                         return true;
                     }
                     boolean select = item.getItemId() == android.R.id.selectAll;
+                    if (!select && item.getItemId() != android.R.id.paste) {
+                        result.resolve(false);
+                        return true;
+                    }
                     if (!select) {
                         try {
                             ClipboardManager cm = mContext.getSystemService(ClipboardManager.class);
@@ -179,7 +184,33 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 if (restore && editor.isAttachedToWindow()) editor.requestFocus();
                 if (done.compareAndSet(false, true)) result.resolve(null);
             };
+            // Ask the native editor for its actual system commands after layout.
+            // Dispatch only the history command, never a shortcut for the primary clip.
             android.widget.EditText field = new android.widget.EditText(activity) {
+                @Override public boolean onTextContextMenuItem(int id) {
+                    if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) return false;
+                    return super.onTextContextMenuItem(id);
+                }
+
+                @Override public void onCreateContextMenu(android.view.ContextMenu menu) {
+                    super.onCreateContextMenu(menu);
+                    int historyId = View.NO_ID;
+                    for (int i = 0; i < menu.size(); i++) {
+                        MenuItem action = menu.getItem(i);
+                        int id = action.getItemId();
+                        if (id == 0 || id == android.R.id.paste || id == android.R.id.pasteAsPlainText
+                                || !action.isEnabled() || !action.isVisible() || action.getIntent() != null) continue;
+                        if ("Clipboard".equalsIgnoreCase(String.valueOf(action.getTitle()).trim())) {
+                            historyId = id;
+                            break;
+                        }
+                    }
+                    if (historyId != View.NO_ID && hasFocus() && !done.get()) {
+                        menu.performIdentifierAction(historyId, Menu.FLAG_PERFORM_NO_CLOSE);
+                    }
+                    menu.clear();
+                }
+
                 @Override public boolean onKeyPreIme(int keyCode, KeyEvent event) {
                     if (keyCode == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP) {
                         close.run();
@@ -219,13 +250,14 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                     };
                 }
             };
-            field.setHint("Choose from keyboard Clipboard");
+            field.setHint("Tap Clipboard on your keyboard");
             field.setHintTextColor(0xffcccccc);
             field.setTextColor(0xffffffff);
             field.setTextSize(14);
             field.setSingleLine(true);
             field.setSaveEnabled(false);
-            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            field.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+            if (Build.VERSION.SDK_INT >= 26) field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
             field.setFilters(new android.text.InputFilter[]{(src, start, end, dest, dstart, dend) -> {
                 if (end > start && done.compareAndSet(false, true)) {
                     WritableMap value = Arguments.createMap();
@@ -237,27 +269,6 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 }
                 return "";
             }});
-            // Some Samsung versions add a system Clipboard item to native text fields.
-            // Only invoke that exact action. Never choose Paste as a fallback.
-            field.setCustomInsertionActionModeCallback(new ActionMode.Callback() {
-                @Override public boolean onCreateActionMode(ActionMode mode, Menu menu) {
-                    for (int i = 0; i < menu.size(); i++) {
-                        MenuItem item = menu.getItem(i);
-                        if (item.isEnabled() && item.isVisible() && item.getIntent() == null &&
-                                item.getItemId() != android.R.id.paste && item.getItemId() != android.R.id.pasteAsPlainText &&
-                                "Clipboard".equalsIgnoreCase(String.valueOf(item.getTitle()).trim())) {
-                            field.post(() -> {
-                                if (field.hasFocus() && !done.get()) field.onTextContextMenuItem(item.getItemId());
-                            });
-                            break;
-                        }
-                    }
-                    return false;
-                }
-                @Override public boolean onPrepareActionMode(ActionMode mode, Menu menu) { return false; }
-                @Override public boolean onActionItemClicked(ActionMode mode, MenuItem item) { return false; }
-                @Override public void onDestroyActionMode(ActionMode mode) {}
-            });
             android.widget.Button cancel = new android.widget.Button(activity);
             cancel.setText("×");
             cancel.setContentDescription("Close clipboard");
@@ -274,9 +285,20 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
             }
             field.post(() -> {
                 if (!field.hasFocus()) return;
-                activity.getSystemService(android.view.inputmethod.InputMethodManager.class)
-                        .showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
-                if ("samsung".equalsIgnoreCase(Build.MANUFACTURER)) field.performLongClick();
+                android.view.inputmethod.InputMethodManager ime =
+                        activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+                if (ime == null) {
+                    close.run();
+                    return;
+                }
+                ime.restartInput(field);
+                ime.showSoftInput(field, 0);
+                if ("samsung".equalsIgnoreCase(Build.MANUFACTURER)) {
+                    field.postDelayed(() -> {
+                        if (!field.hasFocus() || done.get() || !field.isLaidOut()) return;
+                        field.showContextMenu(field.getWidth() / 2f, field.getHeight() / 2f);
+                    }, 300);
+                }
             });
         });
     }
