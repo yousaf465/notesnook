@@ -1,0 +1,95 @@
+name: S9 separate installation
+on:
+  push:
+    branches: [s9-parallel-17]
+    paths: [.github/workflows/s9-parallel.yml]
+permissions:
+  contents: read
+jobs:
+  apk:
+    if: github.repository == 'yousaf465/notesnook'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      STAGING_BUILD: 'true'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-with-cache
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h .
+      - name: Install and prepare mobile dependencies
+        run: |
+          npm ci --ignore-scripts --prefer-offline --no-audit
+          npm run bootstrap -- --scope=mobile
+          npm run tx mobile:build
+          grep -F 'API 29+ uses picker URI grants' apps/mobile/node_modules/react-native-image-crop-picker/android/src/main/java/com/reactnative/ivpusic/imagepicker/ImageCropPicker.java
+      - name: Build standalone ARM64 test app
+        working-directory: apps/mobile/android
+        run: |
+          sed -i 's/applicationId "com.streetwriters.notesnook"/applicationId "com.streetwriters.notesnook.s9parallel"/' app/build.gradle
+          grep -F 'applicationId "com.streetwriters.notesnook.s9parallel"' app/build.gradle
+          sed -i 's/>Notesnook</>Notesnook S9 Parallel</' app/src/main/res/values/strings.xml
+          rm -f app/debug.keystore
+          chmod +x gradlew
+          ./gradlew :app:assembleRelease -PreactNativeArchitectures=arm64-v8a -PstagingReleaseBuild=true -PprBuildNumber=17 --max-workers=2
+          apk=$(find app/build/outputs/apk/release -name '*arm64-v8a*.apk' -print -quit)
+          cp "$apk" ../../../S9-unsigned.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: S9-unsigned
+          path: S9-unsigned.apk
+          retention-days: 3
+          if-no-files-found: error
+  sign:
+    needs: apk
+    if: github.repository == 'yousaf465/notesnook' && github.ref == 'refs/heads/s9-parallel-17'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: S9-unsigned
+      - name: Sign only with the Notesnook S9 certificate
+        env:
+          SIGNING: ${{ secrets.NOTESNOOK_S9_SIGNING }}
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ -z "$SIGNING" ]]; then
+            echo "::notice::NOTESNOOK_S9_SIGNING missing. Sign S9-unsigned.apk offline using the permanent key."
+            exit 0
+          fi
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/aapt" dump badging S9-unsigned.apk > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.streetwriters.notesnook.s9parallel'" "$RUNNER_TEMP/badging"
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          export KS_PASS="${SIGNING%%:*}"
+          printf %s "${SIGNING#*:}" | base64 -d > "$key"
+          unset SIGNING
+          expected=fa1b18fc0d8af8fab190be7e40720fa1007eb9743d0ebcdfe3566a7d7da537a8
+          actual=$(keytool -exportcert -keystore "$key" -storetype PKCS12 -storepass:env KS_PASS -alias notesnook-s9 | sha256sum | cut -d' ' -f1)
+          [[ "$actual" == "$expected" ]] || { echo "::error::Signing certificate does not match Build 7"; exit 1; }
+          "$BT/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-pass env:KS_PASS --ks-key-alias notesnook-s9 --v4-signing-enabled false --out Notesnook-S9-Stable.apk S9-unsigned.apk
+          unset KS_PASS
+          "$BT/apksigner" verify Notesnook-S9-Stable.apk
+          "$BT/apksigner" verify --min-sdk-version 29 --max-sdk-version 29 --print-certs Notesnook-S9-Stable.apk > "$RUNNER_TEMP/s9-certs"
+          grep -Fi "$expected" "$RUNNER_TEMP/s9-certs" || { echo "::error::Unexpected APK signer"; exit 1; }
+          sha256sum Notesnook-S9-Stable.apk
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+        id: sign
+      - uses: actions/upload-artifact@v4
+        if: steps.sign.outputs.signed == 'true'
+        with:
+          name: Notesnook-S9-Stable
+          path: Notesnook-S9-Stable.apk
+          if-no-files-found: error
+          retention-days: 14
