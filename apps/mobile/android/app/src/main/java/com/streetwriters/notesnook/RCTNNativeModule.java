@@ -68,6 +68,7 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
 
 
     private ActionMode noteMenu;
+    private java.lang.ref.WeakReference<View> historyEditor = new java.lang.ref.WeakReference<>(null);
     private static final int HISTORY_ACTION = View.generateViewId();
 
     @ReactMethod
@@ -122,6 +123,7 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                     handled = true;
                     mode.finish();
                     if (item.getItemId() == HISTORY_ACTION) {
+                        historyEditor = new java.lang.ref.WeakReference<>(editor);
                         result.resolve("history");
                         return true;
                     }
@@ -169,27 +171,57 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
     public void chooseKeyboardClip(Promise result) {
         mContext.runOnUiQueueThread(() -> {
             Activity activity = getCurrentActivity();
-            View editor = activity == null ? null : activity.getCurrentFocus();
-            if (!(editor instanceof WebView) || Build.VERSION.SDK_INT < 25) {
-                result.resolve(null);
+            View editor = historyEditor.get();
+            historyEditor.clear();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed() ||
+                    editor == null || !editor.isAttachedToWindow() || Build.VERSION.SDK_INT < 25) {
+                result.reject("CLIP_FOCUS", "Tap inside the note and choose Clipboard again.");
                 return;
             }
-            android.view.ViewGroup root = activity.findViewById(android.R.id.content);
+            // The activity content can extend underneath the IME. Keep this input
+            // above it in its own focusable window, independent of WebView focus.
             android.widget.LinearLayout bar = new android.widget.LinearLayout(activity);
             bar.setBackgroundColor(0xff242424);
+            android.widget.PopupWindow strip = new android.widget.PopupWindow(bar, -1, -2, true);
+            strip.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xff242424));
+            strip.setInputMethodMode(android.widget.PopupWindow.INPUT_METHOD_NEEDED);
+            strip.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE |
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+            strip.setOutsideTouchable(true);
             java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
-            Runnable close = () -> {
-                boolean restore = bar.hasFocus();
-                if (bar.getParent() == root) root.removeView(bar);
-                if (restore && editor.isAttachedToWindow()) editor.requestFocus();
+            Runnable close = strip::dismiss;
+            strip.setOnDismissListener(() -> {
+                if (editor.isAttachedToWindow() && !activity.isFinishing()) editor.requestFocus();
                 if (done.compareAndSet(false, true)) result.resolve(null);
-            };
+            });
             // Ask the native editor for its actual system commands after layout.
             // Dispatch only the history command, never a shortcut for the primary clip.
             android.widget.EditText field = new android.widget.EditText(activity) {
                 @Override public boolean onTextContextMenuItem(int id) {
                     if (id == android.R.id.paste || id == android.R.id.pasteAsPlainText) return false;
                     return super.onTextContextMenuItem(id);
+                }
+
+                private boolean requested;
+                private boolean triedToolbar;
+                @Override public void onWindowFocusChanged(boolean focused) {
+                    super.onWindowFocusChanged(focused);
+                    if (!focused || requested || done.get()) return;
+                    requested = true;
+                    post(() -> {
+                        if (!strip.isShowing() || done.get()) return;
+                        requestFocus();
+                        android.view.inputmethod.InputMethodManager ime =
+                                activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+                        if (ime != null) ime.showSoftInput(this, 0);
+                        if ("samsung".equalsIgnoreCase(Build.MANUFACTURER)) {
+                            postDelayed(() -> {
+                                if (hasFocus() && hasWindowFocus() && !done.get() && isLaidOut()) {
+                                    showContextMenu(getWidth() / 2f, getHeight() / 2f);
+                                }
+                            }, 350);
+                        }
+                    });
                 }
 
                 @Override public void onCreateContextMenu(android.view.ContextMenu menu) {
@@ -206,9 +238,18 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                         }
                     }
                     if (historyId != View.NO_ID && hasFocus() && hasWindowFocus() && !done.get()) {
-                        menu.performIdentifierAction(historyId, Menu.FLAG_PERFORM_NO_CLOSE);
+                        if (!menu.performIdentifierAction(historyId, Menu.FLAG_PERFORM_NO_CLOSE)) {
+                            onTextContextMenuItem(historyId);
+                        }
                     }
                     menu.clear();
+                    if (historyId == View.NO_ID && !triedToolbar && !done.get()) {
+                        triedToolbar = true;
+                        // Some builds expose history only in the insertion toolbar.
+                        post(() -> {
+                            if (hasWindowFocus() && hasFocus() && !done.get()) performLongClick();
+                        });
+                    }
                 }
 
                 @Override public boolean onKeyPreIme(int keyCode, KeyEvent event) {
@@ -275,31 +316,37 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
             cancel.setOnClickListener(v -> close.run());
             bar.addView(field, new android.widget.LinearLayout.LayoutParams(0, -2, 1f));
             bar.addView(cancel);
-            root.addView(bar, new android.widget.FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM));
-            field.setOnFocusChangeListener((v, focused) -> {
-                if (!focused && !done.get()) bar.post(close);
+            field.setCustomInsertionActionModeCallback(new ActionMode.Callback() {
+                @Override public boolean onCreateActionMode(ActionMode mode, Menu menu) {
+                    for (int i = 0; i < menu.size(); i++) {
+                        MenuItem item = menu.getItem(i);
+                        int id = item.getItemId();
+                        if (id > 0 && id != android.R.id.paste && id != android.R.id.pasteAsPlainText
+                                && item.isEnabled() && item.isVisible() && item.getIntent() == null
+                                && "Clipboard".equalsIgnoreCase(String.valueOf(item.getTitle()).trim())) {
+                            field.post(() -> {
+                                if (field.hasWindowFocus() && field.hasFocus() && !done.get()) {
+                                    menu.performIdentifierAction(id, Menu.FLAG_PERFORM_NO_CLOSE);
+                                }
+                                mode.finish();
+                            });
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                @Override public boolean onPrepareActionMode(ActionMode mode, Menu menu) { return false; }
+                @Override public boolean onActionItemClicked(ActionMode mode, MenuItem item) { return false; }
+                @Override public void onDestroyActionMode(ActionMode mode) {}
             });
-            if (!field.requestFocus()) {
-                close.run();
-                return;
+            field.setFocusableInTouchMode(true);
+            field.setShowSoftInputOnFocus(true);
+            try {
+                strip.showAtLocation(editor, android.view.Gravity.BOTTOM, 0, 0);
+                field.requestFocus();
+            } catch (WindowManager.BadTokenException e) {
+                if (done.compareAndSet(false, true)) result.reject("CLIP_WINDOW", "Reopen the note and try Clipboard again.");
             }
-            field.post(() -> {
-                if (!field.hasFocus()) return;
-                android.view.inputmethod.InputMethodManager ime =
-                        activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
-                if (ime == null) {
-                    close.run();
-                    return;
-                }
-                ime.restartInput(field);
-                ime.showSoftInput(field, 0);
-                if ("samsung".equalsIgnoreCase(Build.MANUFACTURER)) {
-                    field.postDelayed(() -> {
-                        if (!field.hasFocus() || !field.hasWindowFocus() || done.get() || !field.isLaidOut()) return;
-                        field.showContextMenu(field.getWidth() / 2f, field.getHeight() / 2f);
-                    }, 300);
-                }
-            });
         });
     }
 
