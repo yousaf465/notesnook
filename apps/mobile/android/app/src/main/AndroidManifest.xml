@@ -273,15 +273,11 @@
                 android:resource="@xml/file_viewer_provider_paths" />
         </provider>
 
-        <provider
-            android:name="com.vinzscam.reactnativefileviewer.FileProvider"
-            android:authorities="${applicationId}.provider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_viewer_provider_paths" />
-        </provider>
+        <!-- The libraries use the same applicationId.provider URI. Register it
+             once via AndroidX above, with cache, files and external paths. -->
+        <provider android:name="com.vinzscam.reactnativefileviewer.FileProvider" tools:node="remove" />
+        <provider android:name="com.ReactNativeBlobUtil.Utils.FileProvider" tools:node="remove" />
+        <provider android:name="com.reactnative.ivpusic.imagepicker.IvpusicImagePickerFileProvider" tools:node="remove" />
 
         <receiver
             android:name=".BootRecieverService"
