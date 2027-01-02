@@ -49,6 +49,7 @@ import { editorController, editorState } from "./utils";
 type PickerOptions = {
   noteId?: string;
   tabId?: string;
+  keyboardImage?: Image;
   chooseClip?: (text: string) => void;
   type: "image" | "camera" | "file" | "clipboard";
   reupload: boolean;
@@ -248,7 +249,9 @@ const pasteImage = async (options: PickerOptions) => {
           !tabs.getTab(options.tabId)?.session?.locked;
       };
       if (!stillEditing()) return;
-      if (options.chooseClip) {
+      if (options.keyboardImage) {
+        image = options.keyboardImage;
+      } else if (options.chooseClip) {
         const selected = await NativeModules.NNativeModule.chooseKeyboardClip();
         if (!selected) return;
         if (typeof selected.selectedText === "string") {
@@ -285,9 +288,42 @@ const pasteImage = async (options: PickerOptions) => {
   } catch (error) {
     onImagePickerError(error);
   } finally {
-    if (image) await RNFetchBlob.fs.unlink(image.path).catch(() => {});
+    if (image && !options.keyboardImage) await RNFetchBlob.fs.unlink(image.path).catch(() => {});
   }
 };
+
+let inputSession = 0;
+export function watchEditorImage(enabled: boolean) {
+  const session = ++inputSession;
+  const native = NativeModules.NNativeModule;
+  if (!enabled) {
+    void native.watchEditorImage(false);
+    return;
+  }
+  async function listen() {
+    const tabs = useTabStore.getState();
+    const tabId = tabs.currentTab;
+    if (!tabId || tabs.getTab(tabId)?.session?.locked) return;
+    const noteId = tabs.getNoteIdForTab(tabId);
+    let image: Image | null = null;
+    try {
+      image = await native.watchEditorImage(true);
+      if (!image) return;
+      const current = useTabStore.getState();
+      if (current.currentTab !== tabId || current.getNoteIdForTab(tabId) !== noteId ||
+          current.getTab(tabId)?.session?.locked) {
+        throw Error("The note changed. Select the image again in the intended note.");
+      }
+      await pick({ type: "clipboard", keyboardImage: image, tabId, noteId, reupload: false });
+    } catch (e) {
+      onImagePickerError(e);
+    } finally {
+      if (image) await RNFetchBlob.fs.unlink(image.path).catch(() => {});
+    }
+    if (session === inputSession) void listen();
+  }
+  void listen();
+}
 
 const pick = async (options: PickerOptions) => {
   const user = await db.user.getUser();
@@ -331,6 +367,14 @@ const handleImageResponse = async (
   const result = await AttachImage.present(response, options.context);
 
   if (!result) return;
+  if (options.type === "clipboard") {
+    const tabs = useTabStore.getState();
+    if (!options.tabId || tabs.currentTab !== options.tabId ||
+        tabs.getNoteIdForTab(options.tabId) !== options.noteId ||
+        tabs.getTab(options.tabId)?.session?.locked) {
+      throw Error("The note changed. Select the image again in the intended note.");
+    }
+  }
   const compress = result.compress;
 
   // Delete pre-compressed images that will not be used.
@@ -384,6 +428,7 @@ const handleImageResponse = async (
         : fileName;
 
     if (!(await attachFile(uri, hash, image.mime, fileName, options))) {
+      if (options.type === "clipboard") onImagePickerError(Error("Could not save the selected image. Please try again."));
       discardUnused(index + 1);
       return;
     }

@@ -110,6 +110,10 @@ const Editor = React.memo(
         noToolbar,
         noHeader
       });
+      useEffect(() => {
+        if (Platform.OS !== "android" || readonly || !withController) return;
+        return () => require("./tiptap/picker").watchEditorImage(false);
+      }, [readonly, withController]);
       const [pasteTab, setPasteTab] = useState<string>();
       const pendingPaste = useRef<{ tab: string; until: number } | null>(null);
       useEffect(() => {
@@ -176,6 +180,14 @@ const Editor = React.memo(
                   menu = false;
                 };
                 const send = name => window.ReactNativeWebView.postMessage(name);
+                const inBody = el => el?.closest?.(".s9-native-paste .ProseMirror")?.isContentEditable;
+                document.addEventListener("focusin", e => {
+                  if (inBody(e.target)) send("nn-ime-on");
+                }, true);
+                document.addEventListener("focusout", e => {
+                  if (inBody(e.target)) send("nn-ime-off");
+                }, true);
+                if (inBody(document.activeElement)) send("nn-ime-on");
                 const stop = () => { clearTimeout(timer); start = null; };
                 const hide = () => {
                   stop();
@@ -292,6 +304,12 @@ const Editor = React.memo(
             autoManageStatusBarEnabled={false}
             onMessage={(event) => {
               const message = event.nativeEvent.data;
+              if (message === "nn-ime-on" || message === "nn-ime-off") {
+                if (Platform.OS === "android" && !readonly && withController) {
+                  require("./tiptap/picker").watchEditorImage(message === "nn-ime-on");
+                }
+                return;
+              }
               if (message === "nn-dismiss-menu") {
                 if (Platform.OS === "android") NativeModules.NNativeModule.hideNoteMenu();
                 return;

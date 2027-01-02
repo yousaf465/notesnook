@@ -30,6 +30,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --prefer-offline --no-audit
           npm run bootstrap -- --scope=mobile
+          node apps/mobile/android/keyboard-images.cjs
           npm run tx mobile:build
           grep -F 'API 29+ uses picker URI grants' apps/mobile/node_modules/react-native-image-crop-picker/android/src/main/java/com/reactnative/ivpusic/imagepicker/ImageCropPicker.java
       - name: Build standalone ARM64 test app

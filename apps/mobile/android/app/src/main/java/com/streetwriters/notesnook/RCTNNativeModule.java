@@ -167,6 +167,69 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
     }
 
     // Use the keyboard's rich-content connection without reading the primary clip.
+    private void copyKeyboardImage(android.view.inputmethod.InputContentInfo item, int flags,
+                                   Promise result, Runnable afterCopy) {
+        boolean grant = (flags & android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0;
+        try {
+            if (grant) item.requestPermission();
+            java.util.LinkedHashSet<String> sources = new java.util.LinkedHashSet<>();
+            addImageSource(sources, item.getContentUri().toString());
+            mContext.runOnNativeModulesQueueThread(() -> {
+                try {
+                    copyImageSources(sources, result, afterCopy);
+                } finally {
+                    if (grant) {
+                        try { item.releasePermission(); } catch (RuntimeException ignored) {}
+                    }
+                }
+            });
+        } catch (RuntimeException error) {
+            result.reject("CLIP_ACCESS", "The keyboard could not share this image.");
+            mContext.runOnUiQueueThread(afterCopy);
+        }
+    }
+
+    private final java.util.concurrent.atomic.AtomicReference<Promise> keyboardRequest =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    private java.lang.ref.WeakReference<WebView> keyboardView = new java.lang.ref.WeakReference<>(null);
+
+    @ReactMethod
+    public void watchEditorImage(boolean enabled, Promise result) {
+        mContext.runOnUiQueueThread(() -> {
+            Activity activity = getCurrentActivity();
+            View focus = activity == null ? null : activity.getCurrentFocus();
+            WebView old = keyboardView.get();
+            Promise previous = keyboardRequest.getAndSet(null);
+            if (previous != null) previous.resolve(null);
+            int key = R.id.nn_keyboard_image_receiver;
+            if (old != null && (!enabled || old != focus)) {
+                old.setTag(key, null);
+                keyboardView.clear();
+            }
+            if (!enabled || !(focus instanceof WebView) || Build.VERSION.SDK_INT < 25) {
+                result.resolve(null);
+                return;
+            }
+            WebView view = (WebView) focus;
+            keyboardRequest.set(result);
+            keyboardView = new java.lang.ref.WeakReference<>(view);
+            boolean restart = view.getTag(key) == null;
+            java.util.function.BiPredicate<android.view.inputmethod.InputContentInfo, Integer> receiver =
+                    (item, flags) -> {
+                        if (!"content".equals(item.getContentUri().getScheme()) ||
+                                !keyboardRequest.compareAndSet(result, null)) return false;
+                        copyKeyboardImage(item, flags, result, () -> {});
+                        return true;
+                    };
+            view.setTag(key, receiver);
+            if (restart) {
+                android.view.inputmethod.InputMethodManager ime =
+                        activity.getSystemService(android.view.inputmethod.InputMethodManager.class);
+                if (ime != null) ime.restartInput(view);
+            }
+        });
+    }
+
     @ReactMethod
     public void chooseKeyboardClip(Promise result) {
         mContext.runOnUiQueueThread(() -> {
@@ -270,22 +333,7 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                                 android.view.inputmethod.InputContentInfo item, int flags, Bundle opts) {
                             if (item == null || !"content".equals(item.getContentUri().getScheme())
                                     || !done.compareAndSet(false, true)) return false;
-                            boolean grant = (flags & android.view.inputmethod.InputConnection.INPUT_CONTENT_GRANT_READ_URI_PERMISSION) != 0;
-                            try {
-                                if (grant) item.requestPermission();
-                                java.util.LinkedHashSet<String> sources = new java.util.LinkedHashSet<>();
-                                addImageSource(sources, item.getContentUri().toString());
-                                mContext.runOnNativeModulesQueueThread(() -> {
-                                    try {
-                                        copyImageSources(sources, result);
-                                    } finally {
-                                        if (grant) item.releasePermission();
-                                    }
-                                });
-                            } catch (RuntimeException error) {
-                                result.reject("CLIP_ACCESS", "The keyboard could not share this image.");
-                            }
-                            close.run();
+                            copyKeyboardImage(item, flags, result, close);
                             return true;
                         }
                     };
@@ -440,10 +488,10 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
             promise.reject("CLIP_UNAVAILABLE", "The clipboard has no accessible image. Smart Select may have saved it to Gallery.");
             return;
         }
-        copyImageSources(sources, promise);
+        copyImageSources(sources, promise, () -> {});
     }
 
-    private void copyImageSources(java.util.LinkedHashSet<String> sources, Promise promise) {
+    private void copyImageSources(java.util.LinkedHashSet<String> sources, Promise promise, Runnable afterCopy) {
         boolean tooLarge = false;
         boolean unsupported = false;
         for (String source : sources) {
@@ -481,7 +529,10 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 result.putInt("width", bounds.outWidth);
                 result.putInt("height", bounds.outHeight);
                 result.putDouble("size", temp.length());
-                promise.resolve(result);
+                mContext.runOnUiQueueThread(() -> {
+                    afterCopy.run();
+                    promise.resolve(result);
+                });
                 temp = null;
                 return;
             } catch (Exception ignored) {
@@ -490,6 +541,7 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 if (temp != null) temp.delete();
             }
         }
+        mContext.runOnUiQueueThread(afterCopy);
         if (tooLarge) promise.reject("CLIP_SIZE", "Clipboard image exceeds 16 MB.");
         else if (unsupported) promise.reject("CLIP_FORMAT", "Use a PNG, JPEG, WebP or GIF image.");
         else promise.reject("CLIP_ACCESS", "Android did not grant access to the copied image.");
