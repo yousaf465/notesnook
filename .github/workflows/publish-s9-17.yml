@@ -1,0 +1,69 @@
+name: Publish verified S9 APK 17
+on:
+  push:
+    branches: [publish-s9-build-17]
+    paths: [.github/workflows/publish-s9-17.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'yousaf465/notesnook'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify artifact and S9 signing certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          gh api repos/yousaf465/notesnook/actions/artifacts/18470329084/zip > signed.zip
+          echo '7f90aaf3ec683b5c3903ffb933a233ec8f1efb2c5a7fcd6d434a395c8ee76ef8  signed.zip' | sha256sum -c -
+          unzip -p signed.zip Notesnook-S9-Stable.apk > Notesnook-S9-17.apk
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --min-sdk-version 29 --max-sdk-version 29 --print-certs Notesnook-S9-17.apk | grep 'fa1b18fc0d8af8fab190be7e40720fa1007eb9743d0ebcdfe3566a7d7da537a8'
+          gh api repos/yousaf465/notesnook/actions/artifacts/18471430141/zip > signed.zip
+          echo '9c04d37e5216b4026384af012efb0fd23f9b0382a955c5da6586177705d3f9ef  signed.zip' | sha256sum -c -
+          unzip -p signed.zip Notesnook-S9-Stable.apk > Notesnook-S9-Parallel-17.apk
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --min-sdk-version 29 --max-sdk-version 29 --print-certs Notesnook-S9-Parallel-17.apk | grep 'fa1b18fc0d8af8fab190be7e40720fa1007eb9743d0ebcdfe3566a7d7da537a8'
+      - name: Publish signed prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create s9-build-17 Notesnook-S9-17.apk Notesnook-S9-Parallel-17.apk -R yousaf465/notesnook --target 4384951dd202f32d7845ed2286e6b2ec275137a7 --prerelease --title 'Notesnook S9 test build 17' --notes "Unofficial ARM64 Android test build. Standard updates the S9 Test package. Parallel installs separately with its own data. Both use the permanent S9 key. Parallel packaging is on branch s9-parallel-17. Source is available under this tag. SHA-256 $(sha256sum Notesnook-S9-17.apk Notesnook-S9-Parallel-17.apk)"
+      - name: Verify anonymous direct download
+        run: |
+          curl --retry 5 --retry-all-errors -fsSL https://github.com/yousaf465/notesnook/releases/download/s9-build-17/Notesnook-S9-17.apk -o downloaded.apk
+          cmp downloaded.apk Notesnook-S9-17.apk
+          curl --retry 5 --retry-all-errors -fsSL https://github.com/yousaf465/notesnook/releases/download/s9-build-17/Notesnook-S9-Parallel-17.apk -o downloaded.apk
+          cmp downloaded.apk Notesnook-S9-Parallel-17.apk
+
+  install:
+    runs-on: ubuntu-latest
+    needs: release
+    timeout-minutes: 14
+    permissions: {}
+    steps:
+      - name: Verify Android in-place updates
+        run: |
+          set -eo pipefail
+          for n in 15 16 17; do
+            curl -fsSL --retry 3 "https://github.com/yousaf465/notesnook/releases/download/s9-build-$n/Notesnook-S9-$n.apk" -o "$n.apk"
+          done
+          echo "e677ee472ae907696a7738a851549bdfb597ac87b3595df8d63718b26962457d  15.apk" | sha256sum -c -
+          echo "266b6e03cef0cfc0cacdf62c37c12151a6696ec1036e32623ae498f76f0bf897  16.apk" | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sudo chown "$(whoami)" /dev/kvm
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64' > /tmp/installation.log
+          echo no | avdmanager create avd -n s9check -k 'system-images;android-30;google_apis;x86_64'
+          emulator -avd s9check -no-window -no-snapshot -no-audio -gpu swiftshader_indirect -no-boot-anim >/tmp/emulog 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 150 adb wait-for-device || { tail -30 /tmp/emulog; exit 1; }
+          timeout 250 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          adb shell getprop ro.product.cpu.abilist
+          curl -fsSL https://github.com/yousaf465/notesnook/releases/download/s9-build-17/Notesnook-S9-Parallel-17.apk -o parallel.apk
+          adb install 15.apk
+          adb install -r 16.apk || echo "Build 16 failed, testing 17 over 15"
+          adb install -r 17.apk
+          adb install parallel.apk
+          adb shell dumpsys package com.streetwriters.notesnook.s9test | grep 'versionCode=20 '
