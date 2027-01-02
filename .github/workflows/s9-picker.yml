@@ -1,5 +1,4 @@
 name: Galaxy S9 picker test
-run-name: "S9 build ${{ github.run_number }} · ${{ github.ref_name }}"
 on:
   push:
     branches: [s9-picker-test]
