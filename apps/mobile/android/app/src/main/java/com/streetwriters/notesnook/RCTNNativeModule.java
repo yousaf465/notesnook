@@ -198,14 +198,14 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                     for (int i = 0; i < menu.size(); i++) {
                         MenuItem action = menu.getItem(i);
                         int id = action.getItemId();
-                        if (id == 0 || id == android.R.id.paste || id == android.R.id.pasteAsPlainText
+                        if (id <= 0 || id == android.R.id.paste || id == android.R.id.pasteAsPlainText
                                 || !action.isEnabled() || !action.isVisible() || action.getIntent() != null) continue;
                         if ("Clipboard".equalsIgnoreCase(String.valueOf(action.getTitle()).trim())) {
                             historyId = id;
                             break;
                         }
                     }
-                    if (historyId != View.NO_ID && hasFocus() && !done.get()) {
+                    if (historyId != View.NO_ID && hasFocus() && hasWindowFocus() && !done.get()) {
                         menu.performIdentifierAction(historyId, Menu.FLAG_PERFORM_NO_CLOSE);
                     }
                     menu.clear();
@@ -295,7 +295,7 @@ public class RCTNNativeModule extends ReactContextBaseJavaModule {
                 ime.showSoftInput(field, 0);
                 if ("samsung".equalsIgnoreCase(Build.MANUFACTURER)) {
                     field.postDelayed(() -> {
-                        if (!field.hasFocus() || done.get() || !field.isLaidOut()) return;
+                        if (!field.hasFocus() || !field.hasWindowFocus() || done.get() || !field.isLaidOut()) return;
                         field.showContextMenu(field.getWidth() / 2f, field.getHeight() / 2f);
                     }, 300);
                 }
