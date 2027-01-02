@@ -1,0 +1,32 @@
+name: Publish verified S9 APK 16
+on:
+  push:
+    branches: [publish-s9-build-16]
+    paths: [.github/workflows/publish-s9-16.yml]
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    if: github.repository == 'yousaf465/notesnook'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify artifact and S9 signing certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          gh api repos/yousaf465/notesnook/actions/artifacts/18444766540/zip > signed.zip
+          echo 'a980f20fafef6b9189ee1e7ed5737e63d9c9d2245d88fdedc32a98ceaeeafb7c  signed.zip' | sha256sum -c -
+          unzip -p signed.zip Notesnook-S9-Stable.apk > Notesnook-S9-16.apk
+          signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+          "$signer" verify --min-sdk-version 29 --max-sdk-version 29 --print-certs Notesnook-S9-16.apk | grep 'fa1b18fc0d8af8fab190be7e40720fa1007eb9743d0ebcdfe3566a7d7da537a8'
+      - name: Publish signed prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create s9-build-16 Notesnook-S9-16.apk -R yousaf465/notesnook --target 0da3453a53dca4548b7c0cb46fcc1ddefb8e67cb --prerelease --title 'Notesnook S9 test build 16' --notes "Unofficial ARM64 Android test build. Keep the clipboard input focused while choosing a clip from the keyboard. Source is available under this tag. SHA-256 $(sha256sum Notesnook-S9-16.apk)"
+      - name: Verify anonymous direct download
+        run: |
+          curl --retry 5 --retry-all-errors -fsSL https://github.com/yousaf465/notesnook/releases/download/s9-build-16/Notesnook-S9-16.apk -o downloaded.apk
+          cmp downloaded.apk Notesnook-S9-16.apk
