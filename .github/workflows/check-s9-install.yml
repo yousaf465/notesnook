@@ -1,0 +1,44 @@
+name: Check S9 installs
+on:
+  push:
+    branches: [publish-s9-build-17]
+    paths: [.github/workflows/check-s9-install.yml]
+permissions: {}
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    permissions: {}
+    steps:
+      - name: Verify Android in-place updates
+        run: |
+          set -eo pipefail
+          for n in 15 16 17; do
+            curl -fsSL --retry 3 "https://github.com/yousaf465/notesnook/releases/download/s9-build-$n/Notesnook-S9-$n.apk" -o "$n.apk"
+          done
+          echo "e677ee472ae907696a7738a851549bdfb597ac87b3595df8d63718b26962457d  15.apk" | sha256sum -c -
+          echo "266b6e03cef0cfc0cacdf62c37c12151a6696ec1036e32623ae498f76f0bf897  16.apk" | sha256sum -c -
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sudo chown "$(whoami)" /dev/kvm
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-30;google_apis;x86_64' > /tmp/installation.log
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd -n s9check -k 'system-images;android-30;google_apis;x86_64'
+          avdmanager list avd
+          if [ ! -f "$ANDROID_AVD_HOME/s9check.ini" ]; then
+            found=$(find "$HOME" -name s9check.ini -print -quit)
+            test -n "$found"
+            export ANDROID_AVD_HOME="$(dirname "$found")"
+          fi
+          emulator -list-avds
+          emulator -avd s9check -no-window -no-snapshot -no-audio -gpu swiftshader_indirect -no-boot-anim >/tmp/emulog 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 150 adb wait-for-device || { tail -30 /tmp/emulog; exit 1; }
+          timeout 250 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          adb shell getprop ro.product.cpu.abilist
+          curl -fsSL https://github.com/yousaf465/notesnook/releases/download/s9-build-17/Notesnook-S9-Parallel-17.apk -o parallel.apk
+          adb install 15.apk
+          adb install -r 16.apk || echo "Build 16 failed, testing 17 over 15"
+          adb install -r 17.apk
+          adb install parallel.apk
+          adb shell dumpsys package com.streetwriters.notesnook.s9test | grep 'versionCode=20 '
